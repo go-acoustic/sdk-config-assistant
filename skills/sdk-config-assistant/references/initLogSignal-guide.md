@@ -400,7 +400,7 @@ help.cssGet('.price', 'innerText', 'ne')               // European: "49,99 €" 
 
 ## Signals by subscription tier
 
-**Every signal is available on every tier — Connect Pro, Premium, and Ultimate are identical in signal scope:** add-to-cart, remove-from-cart, order, identification, error, page view, product view, product configuration, on-site search, and rich media interaction.
+**Every signal is available on every tier — Connect Essentials (Pro), Advanced (Premium), and Session Replay (Ultimate) are identical in signal scope:** add-to-cart, remove-from-cart, order, identification, error, page view, product view, product configuration, on-site search, and rich media interaction.
 
 Whether a signal is configured for a given site depends on that site's functionality, never on the subscription tier.
 
