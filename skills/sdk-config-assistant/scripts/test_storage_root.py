@@ -71,6 +71,7 @@ class CliTests(unittest.TestCase):
             with mock.patch.dict(os.environ, {"SDK_CONFIG_ROOT": tmp}):
                 importlib.reload(storage_root)
                 sys.modules.pop("analytics_start", None)
+                self.addCleanup(sys.modules.pop, "analytics_start", None)
                 import analytics_start
                 self.assertEqual(str(analytics_start.find_profiles_dir()),
                                  os.path.join(tmp, "sdk-config-assistant", "profiles"))

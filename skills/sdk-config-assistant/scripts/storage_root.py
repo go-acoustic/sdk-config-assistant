@@ -49,6 +49,9 @@ def code_root():
 
 def mount_glob():
     s = surface()
+    # "none" returns the Cowork pattern too: it matches nothing, so root() is None
+    # and the Pre-step shows its add-a-folder gate. Never fall through to code_root()
+    # here, or Cowork with no folder added would write to its ephemeral home folder.
     if s == "cowork" or s == "none":
         return COWORK_GLOB
     return glob.escape(code_root())
