@@ -27,7 +27,7 @@ A Cowork skill that inspects a live customer website and generates a review-read
 
 Then, in a Cowork conversation, start the skill by typing `/sdk-config-assistant`
 
-Menu names occasionally change — if these steps look out of date, follow Anthropic's own guide instead: [Use plugins in Claude](https://support.claude.com/en/articles/13837440-use-plugins-in-claude) (Claude Help Center). This skill only runs in the Cowork tab, not Claude Code or the Desktop Chat tab — it needs the Claude in Chrome extension for live site inspection.
+Menu names occasionally change — if these steps look out of date, follow Anthropic's own guide instead: [Use plugins in Claude](https://support.claude.com/en/articles/13837440-use-plugins-in-claude) (Claude Help Center). It runs in the Cowork tab, and in Claude Code (the Desktop Code tab, CLI, VS Code or JetBrains) on macOS or Windows, but not in the Desktop Chat tab: it needs the Claude in Chrome extension for live site inspection. In Claude Code there is no folder to add: profiles and generated files go to `Acoustic SDK Configs` in your Documents folder, or to `SDK_CONFIG_ROOT` if you set it.
 
 ## Need help?
 
