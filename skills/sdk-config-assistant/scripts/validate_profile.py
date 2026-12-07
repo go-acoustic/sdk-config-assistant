@@ -30,10 +30,15 @@ ALLOWED_SOURCES = {
     "dataLayer",
     "sessionStorage",
     "localStorage",
+    "window global",
     "AJAX response",
     "customer-provided value",
     "fallback/default",
 }
+# inspection.ecommerceSchema values the generator understands ("gtag" = GA4 sent with
+# gtag('event', name, params), which puts an Arguments object in the dataLayer).
+ALLOWED_ECOMMERCE_SCHEMAS = {"auto", "ga4", "ua", "custom", "gtag"}
+_JS_IDENT_RE = re.compile(r"^[A-Za-z_$][A-Za-z0-9_$]*$|^[0-9]+$")
 KNOWN_SIGNALS = {
     "pageView",
     "identification",
@@ -128,6 +133,31 @@ def validate(profile: dict[str, Any]) -> tuple[list[str], list[str]]:
             errors.append(f"signals.{signal_name}.triggerType is required when enabled.")
         if signal.get("enabled") and not isinstance(signal.get("fields", {}), dict):
             errors.append(f"signals.{signal_name}.fields must be an object.")
+
+        if isinstance(signal.get("fields", {}), dict):
+            for field_name, spec in signal.get("fields", {}).items():
+                if not isinstance(spec, dict):
+                    continue
+                sources = spec.get("sources") or ([spec] if spec.get("source") else [])
+                for src in sources:
+                    if isinstance(src, dict) and src.get("source") == "windowGlobal":
+                        parts = [p for p in str(src.get("path", "")).split(".") if p]
+                        if parts and parts[0] == "window":
+                            parts = parts[1:]
+                        if not parts or not all(_JS_IDENT_RE.match(p) for p in parts):
+                            errors.append(
+                                f"signals.{signal_name}.fields.{field_name}: windowGlobal path "
+                                f"{src.get('path')!r} must be dot-separated JS identifiers or indexes "
+                                "(e.g. universal_variable.product.id)."
+                            )
+
+    inspection = profile.get("inspection", {})
+    schema = inspection.get("ecommerceSchema") if isinstance(inspection, dict) else None
+    if schema and schema not in ALLOWED_ECOMMERCE_SCHEMAS:
+        warnings.append(
+            f"inspection.ecommerceSchema {schema!r} is not one of {sorted(ALLOWED_ECOMMERCE_SCHEMAS)}; "
+            "the generator treats it as 'auto'."
+        )
 
     email_capture = settings.get("emailCapture", "disabled")
     identification = signals.get("identification", {})

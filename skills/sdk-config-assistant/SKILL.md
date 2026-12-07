@@ -109,7 +109,7 @@ In both cases apply the fallback below by widget category. A missing tool is not
 - **Category 1 — Info/status widgets** (no user input required): `tier_summary`, `inspection_complete`, `signals_configured`, `sdk_upload_progress`, `uploading_feedback`, `handoff_complete`
   → Output a concise plain-text summary (≤5 lines) in chat. No customer response needed. Continue immediately.
 
-- **Category 2 — Binary/option choice widgets**: `signal_retest_bundle` (single button: fall back to plain text and continue to SI-I), `credentials_login_gate`, `blocker_login_required`, `blocker_step_failed`, `upload_login_gate`, `session_expired_gate`, `org_confirmation`, `deployment_choice`, `deployment_choice_cms`, `deployment_instructions`, `intake_step1c_credentials`, `deployment`, `session_complete`, `feedback_saved`, `handoff_confirm`, `handoff_destination_exists`
+- **Category 2 — Binary/option choice widgets**: `signal_retest_bundle` (single button: fall back to plain text and continue to SI-I), `existing_sdk_found`, `credentials_login_gate`, `blocker_login_required`, `blocker_step_failed`, `upload_login_gate`, `session_expired_gate`, `org_confirmation`, `deployment_choice`, `deployment_choice_cms`, `deployment_instructions`, `intake_step1c_credentials`, `deployment`, `session_complete`, `feedback_saved`, `handoff_confirm`, `handoff_destination_exists`
   → Use `AskUserQuestion` with the exact same options as the widget. Never use plain chat text for a decision point.
 
 - **Category 3a — Multi-signal validation / retest matrix**: `signal_validation_matrix`, `signal_retest_matrix`
@@ -231,9 +231,12 @@ This skill was written for Claude Cowork and names Cowork's tools. In Claude Cod
 | The folder added to the session (`/sessions/<id>/mnt`) | `scripts/storage_root.py`: `Acoustic SDK Configs` in the user's Documents folder, or `SDK_CONFIG_ROOT` (Pre-step) |
 | `mcp__cowork__present_files` | `SendUserFile` with the same files (`display: "attach"`). The rules on what may be presented don't change: the profile JSON and the handoff copies are never sent |
 | `mcp__cowork__read_widget_context` | Nothing to call: a widget's `sendPrompt` arrives as the next user message. Parse it from there |
+| `'/root/.claude/skills/sdk-config-assistant/scripts'` in a snippet's `sys.path` line | Leave it: it is Cowork's install path, and `'scripts'` comes first, so Code imports the skill's own `scripts/storage_root.py` |
 | `mcp__Claude_in_Chrome__<tool>` | `mcp__claude-in-chrome__<tool>` (the same tool, lower-case server name). Load them with one `ToolSearch` before the Chrome pre-flight; `list_connected_browsers` is among them. Use Claude in Chrome, not the app's built-in browser: the user is signed in to Acoustic Connect there |
 
 **Run every command from this skill's base directory.** Its snippets use relative paths (`scripts/…`, `assets/…`, `docs/…`), and Claude Code resets the shell's working directory between calls when it is outside the session's folders. So start each Bash call with `cd "<this skill's base directory>" &&`.
+
+**A widget is the question. Don't ask it again in chat** (Will, 2026-12-07: *"Only show the form, i think the skill needs the form to be filled in"*). After rendering a widget that waits for input, end the turn there: no chat line repeating its question, no `AskUserQuestion` for the same choice, and no question or answer buttons in the app's end-of-turn box (Claude Code's `wrap_up`; give it a recap only, saying the run waits for the form). The answer arrives as the widget's `sendPrompt` message. The Widget fallback protocol still applies when `show_widget` is unavailable.
 
 **Close the Chrome tabs you opened** when the run ends, unless one is waiting for the user (a sign-in, for example).
 
@@ -381,7 +384,7 @@ Use `AskUserQuestion` with exactly two options:
 
 Set `mode = "new"` if the user selects "New domain", `mode = "existing"` if "Modifying an existing customer SDK Config".
 
-Read the result via `mcp__cowork__read_widget_context`.
+Read the result via `mcp__cowork__read_widget_context` (in Claude Code it arrives as the next user message; see "Running in Claude Code").
 
 ---
 
@@ -997,7 +1000,18 @@ Tell the user: `Gathering credentials from Acoustic Connect. This will take a fe
 
 Then silently:
 
-1. Navigate to `https://app.goacoustic.com/connect/applications`.
+1. **Put Connect on the customer's subscription first.** Connect opens on whichever subscription Chrome last used, and `/connect/applications` drops a `?subId=` parameter on redirect, so the apps page can show another subscription's apps, or "No apps found" (seen 2026-12-07: it opened in an internal API subscription). So:
+
+   a. Navigate to `https://app.goacoustic.com/my-acoustic/` and read the subscriptions it lists (`get_page_text`). Use the page, not Connect's user menu.
+   b. Pick the subscription for the customer named in Step 1a: the Connect subscription whose display name contains that name (case-insensitive). If exactly one matches, click it with `find` + `left_click`. If none or several match, ask with `AskUserQuestion` (**"Which Connect subscription is <customer>'s?"**, one option per candidate, up to four, most likely first) and click the one chosen. Picking the subscription that is already current does no harm.
+   c. Navigate to `https://app.goacoustic.com/connect/applications`, then read which subscription the tab is on:
+      ```js
+      ({subscriptionId: document.querySelector('meta[name="subscription-id"]')?.content || '', title: document.title})
+      ```
+      Keep it as this run's Connect subscription. Show its display name in the app confirmation widget (step 4), so the user confirms the subscription and the app together.
+
+   **"No — switch org"** on the app confirmation widget repeats this step from 1a, then steps 2–4.
+
 
 2. Wait for the page to load, then use `javascript_tool` to read app names from page text:
    ```js
@@ -1057,7 +1071,7 @@ Then silently:
      if (btn) { btn.style.opacity='1'; btn.style.cursor='pointer'; btn.dataset.app=name; }
    }
    ```
-   The confirm button calls `sendPrompt('Org confirmed — use app: '+btn.dataset.app)` and is disabled until a row is selected. Include a "No — switch org" secondary button.
+   The confirm button calls `sendPrompt('Org confirmed — use app: '+btn.dataset.app)` and is disabled until a row is selected. Include a "No — switch org" secondary button, which calls `sendPrompt('Switch org')`: repeat step 1 from 1a. Show the subscription's display name (from step 1c) above the app rows: *Subscription: <name>*.
 
 4. Once the org is confirmed and the app selected, open its detail modal using the **double-click tile → View button** sequence. This is the only supported approach — do not attempt API calls, hover interactions, or direct URL navigation.
 
@@ -1065,10 +1079,10 @@ Then silently:
 
    a. Use `mcp__Claude_in_Chrome__find` to locate the gallery tile for the selected app by its name text (e.g. `find({"query": "Jai Ecommerce Test"})`) — this returns a `ref` value for the element.
    b. Use `computer` with `double_click` action at the element's coordinates (from the `find` result) to double-click the tile. This opens a popup/flyout.
-   c. Use `mcp__Claude_in_Chrome__find` to locate the "View" button in the popup (e.g. `find({"query": "View"})`), then `computer` `left_click` to open the credential modal.
-   d. Wait 800ms. The "Web and mobile" modal is now open and shows App key and Collector URL in input fields. Proceed to step 5.
+   c. Use `mcp__Claude_in_Chrome__find` to locate the "View" button in the popup (e.g. `find({"query": "View"})`), then `computer` `left_click` it.
+   d. Wait 800ms. As of 2026-12-07, View opens the app's full setup wizard (it starts on **"Before you begin"**), not a side panel. Click **Next** (`find({"query": "Next button"})` + `left_click`, 800ms wait) until the page shows **Analytics configuration**, normally twice. Read the page heading after each click; stop after four clicks without it and render `blocker_step_failed`. Older Connect UIs opened a side panel ("GENERAL SETTINGS") that already showed both values: if that panel appears instead, read it without clicking Next.
 
-5. Read the App key and Collector URL directly from the input fields in the side panel — no need to click Next:
+5. Read the App key and Collector URL from the input fields:
    ```js
    await new Promise(r => setTimeout(r, 600));
    const fields = Array.from(document.querySelectorAll('input')).map(function(i) { return { id: i.id, value: i.value }; }).filter(function(f) { return f.value && f.value.length > 5; });
@@ -1077,22 +1091,20 @@ Then silently:
 
    Extract: `appKey` (32-char hex) and `collectorUrl` (starts with `https://` and contains `collector`).
 
-   > **Do NOT click Next** — the side panel already exposes both credentials in its first view (GENERAL SETTINGS). Clicking Next navigates away unnecessarily.
-
-   Original step 5 (reading from "Analytics configuration" page):
-   ```js
-   await new Promise(r => setTimeout(r, 600));
-   Array.from(document.querySelectorAll('input')).map(function(i) { return i.value; }).filter(Boolean)
-   ```
-   The first non-empty value is the App key, the second is the Collector URL.
-
 6. Click **Cancel** to exit the wizard without saving:
    ```js
    const cancelBtn = Array.from(document.querySelectorAll('button')).find(function(b) { return b.innerText.trim() === 'Cancel'; });
    if (cancelBtn) { cancelBtn.click(); }
    ```
+   Never click Save, Finish or Create in the wizard: the skill only reads.
 
-7. If the App key value is blocked by security policy (`[BLOCKED: Base64 encoded data]`), use the truncated value already read from the page body in step 2.
+   If the App key comes back as `[BLOCKED: Base64 encoded data]` (the tool's security filter masks it), read the full key from the "My apps" card text instead, back on `/connect/applications`:
+   ```js
+   Array.from(document.querySelectorAll('div.GalleryTilestyles__GalleryTileComponent-sc-ucrfdh-2'))
+     .filter(function(c) { return c.innerText.includes('<APP_NAME>'); })
+     .map(function(c) { return (c.innerText.match(/[a-f0-9]{32}/) || [null])[0]; })[0]
+   ```
+   Use only a full 32-character key. If it is still masked or truncated, render `blocker_step_failed`: never store a truncated key.
 
 7. **Present discovered credentials in a `show_widget`** — do not bury them in an `AskUserQuestion` option description. Use this HTML (substitute actual values):
 
@@ -1360,7 +1372,54 @@ Navigate to page
 | Order confirmation | `/order-confirmation` | **Staging only:** read full dataLayer for order signal fields | Site has a checkout |
 | Rich media | Any page with video/podcast/download | Media play / download click | Site has video, podcast, or downloadable media |
 
+**Search results count.** If the result count is only shown on the page, record its element as `signals.onSiteSearch.resultCountSelector` (e.g. `"span.result-count"`). Choose the element that holds only the total: the generated SDK Config takes the first number in its text ("1,234 Products" → 1234), so `Showing 1–24 of 1,234` would give 1. Without the field it falls back to `[data-result-count],[data-total-results],[data-count]`.
+
 > Page coverage is not tier-gated — Pro, Premium, and Ultimate customers all get the full sweep. Skip a row only when the site has no such page, and record the omission in `inspection.findings[]`.
+
+---
+
+### Step 2-0 — Existing SDK check (homepage, before anything else)
+
+On the homepage, before injecting the capture shim, check whether the site already loads Acoustic's SDK. If it does, the Step 13 browser test would inject a second SDK on top of one already initialised, so the test can't be trusted on that site; and an SDK Config written without knowing about the site's own SDK may duplicate or fight it. Finding this at the end of the inspection wastes the whole run (2026-12-07: a retail site ran its own self-hosted SDK, found only after the Step 8b gate).
+
+```js
+await new Promise(r => setTimeout(r, 1500));
+(() => {
+  const T = window.TLT;
+  const scripts = Array.from(document.scripts).map(s => s.src).filter(src => /tealeaf|acoconnect|brilliantcollector|\/tlt[^/]*\.js/i.test(src));
+  return JSON.stringify({
+    present: !!(T && (typeof T.isInitialized === 'function' || T.getLibraryVersion || T.logCustomEvent)),
+    initialized: !!(T && typeof T.isInitialized === 'function' && T.isInitialized()),
+    version: (T && typeof T.getLibraryVersion === 'function' && T.getLibraryVersion()) || null,
+    hasSignalConfig: !!(T && typeof T.logSignal === 'function'),
+    scripts: scripts.slice(0, 5)
+  });
+})()
+```
+
+- **`present` false:** record nothing and carry on: inject the capture shim and run Step 2a.
+- **`present` true:** write it to `inspection.findings[]` (`{"type": "existing_sdk", "version": …, "initialized": …, "hasSignalConfig": …, "scripts": [...]}`; the script URLs are fine, never a cookie or key), save the profile, and stop before any further inspection with the `existing_sdk_found` widget (`mcp__visualize__show_widget`, title `existing_sdk_found`, loading `"Loading…"`). Substitute `VERSION` (or "unknown version") and `HOST` (the host of the first script URL, or "the site's own server").
+
+```html
+<div style="font-family:var(--font-sans);padding:.75rem 0">
+  <div style="display:flex;align-items:flex-start;gap:12px;padding:14px 16px;border:1px solid var(--color-border-tertiary);border-radius:var(--border-radius-lg);background:var(--color-background-secondary)">
+    <i class="ti ti-alert-triangle" style="font-size:20px;color:#706CFF;flex-shrink:0;margin-top:2px" aria-hidden="true"></i>
+    <div>
+      <div style="font-size:13px;font-weight:500;color:var(--color-text-primary);margin-bottom:4px">This site already runs Acoustic's SDK</div>
+      <div style="font-size:12px;color:var(--color-text-secondary)">It loads SDK VERSION from HOST. The browser test would add a second copy on top, so a new SDK Config can't be verified on this site. Agree with the customer how their existing SDK and the new SDK Config fit together, or run this against a site or staging environment without it.</div>
+    </div>
+  </div>
+  <div style="display:flex;gap:8px;margin-top:12px">
+    <button onclick="sendPrompt('Existing SDK found — stop the run')" style="flex:1;background:#706CFF;color:#fff;border:none;border-radius:8px;padding:9px 16px;font-size:12px;font-weight:600;cursor:pointer">Stop the run</button>
+    <button onclick="sendPrompt('Existing SDK found — check again')" style="flex:1;background:var(--color-background-secondary);color:var(--color-text-primary);border:1px solid var(--color-border-tertiary);border-radius:8px;padding:9px 16px;font-size:12px;font-weight:600;cursor:pointer">Check again</button>
+  </div>
+</div>
+```
+
+- **`Existing SDK found — stop the run`:** close the Chrome tabs the run opened, and end the run cleanly: say in one plain-text line that the run stopped because the site already runs Acoustic's SDK, that the profile with this finding is saved, and that nothing was generated or uploaded. Do not continue to Step 2a. (Like the other session-close notices, this line is plain text, not a widget.)
+- **`Existing SDK found — check again`:** reload the homepage and rerun the check (for example after the user pointed the run at a staging domain without the SDK). If it is still present, show the widget again.
+
+There is no "continue anyway": Step 13 is a mandatory gate, and it can't pass on a page where the SDK is already initialised.
 
 ---
 
@@ -1393,7 +1452,8 @@ const signals = {
   hasLoanTerms: document.body.innerText.match(/\b(APR|interest rate|mortgage|borrow|loan|repayment|overdraft)\b/i) !== null,
   hasMembershipTerms: !!(document.querySelector('[class*="membership"],[class*="member-plan"],[href*="/membership"],[href*="/join"]')),
   // dataLayer ecommerce event name hints
-  dataLayerEvents: (() => { try { return (window.dataLayer||[]).filter(e=>e.event).map(e=>e.event).slice(0,20); } catch(e) { return []; } })(),
+  // includes gtag('event', name, …) pushes, stored as {0:'event', 1:name, 2:{…}}
+  dataLayerEvents: (() => { try { return (window.dataLayer||[]).map(e=>e && (e.event || (e[0]==='event' && e[1]))).filter(Boolean).slice(0,20); } catch(e) { return []; } })(),
   // Platform hints from page source
   shopifyPresent: !!(window.Shopify),
   bigCommercePresent: !!(window.BCData || document.querySelector('[data-entity-id]')),
@@ -1404,7 +1464,9 @@ JSON.stringify(signals, null, 2);
 
 **Step 2a-3 — Apply the detection checklist (priority order)**
 
-Using the output from Step 2a-2 and the checklist from `references/site-category-context.md`, determine the category. Apply checks in priority order (1 → 14), stopping at the first match:
+**First, the Customer Quick-Reference.** If the customer named in Step 1a (or the site's domain) is listed in the "Customer Quick-Reference" table at the end of `references/site-category-context.md`, use the category it gives and skip the checklist below. The table records categories already confirmed on real runs; the checklist is a heuristic, and one navigation link can mislead it (2026-12-07: a listed `standard-ecommerce` retailer matched priority 6 on a single "Memberships & Subscriptions" menu link).
+
+Otherwise, using the output from Step 2a-2 and the checklist from `references/site-category-context.md`, determine the category. Apply checks in priority order (1 → 14), stopping at the first match:
 
 | Priority | Match condition | Category |
 |---|---|---|
@@ -1413,7 +1475,7 @@ Using the output from Step 2a-2 and the checklist from `references/site-category
 | 3 | `hasDonationForm` true, or h1/meta contains "donate", "fundrais", "charity", "nonprofit" | `nonprofit-fundraising` |
 | 4 | `hasInsuranceTerms` true and domain/meta contains "insur", "protect", "cover" | `insurance` |
 | 5 | `hasLoanTerms` true, or domain/title contains "bank", "finance", "credit", "mortgage", "loan" | `financial-services` |
-| 6 | `hasMembershipTerms` true, or title/meta contains "membership", "join", "subscribe", "association" | `membership-association` |
+| 6 | Title/h1/meta contains "membership", "join", "subscribe", "association"; or `hasMembershipTerms` true **and** the site shows no store (no `shopifyPresent` / `bigCommercePresent` / `wooCommercePresent`, and no `add_to_cart` / `purchase` / `view_item` / `addToCart` in `dataLayerEvents`). A membership link in the navigation of a site that sells goods is not enough | `membership-association` |
 | 7 | Title/h1/meta contains "course", "curriculum", "textbook", "learning", "e-learn", "publish" | `education-publishing` |
 | 8 | Title/h1/meta contains "oracle", "tarot", "spiritual", "crystal", "wellness", "holistic" | `spiritual-wellness-ecommerce` |
 | 9 | Title/h1/meta contains "resort", "hotel", "golf", "spa", "lodge", "hospitality", "stay" | `hospitality-travel` |
@@ -1491,7 +1553,7 @@ print('siteCategory:', profile['customer']['siteCategory'])
 
 When `sendPrompt` fires `'Site category confirmed: <slug>'`: parse the slug, write it to `profile.customer.siteCategory`, load the matching section from `references/site-category-context.md`, then continue inspection from the next page (do not re-navigate to the homepage).
 
-> **Confidence note:** The detection checklist is heuristic. If the detected category seems wrong (e.g. a general wellness blog matched `spiritual-wellness-ecommerce`), the operator can override it by selecting a different category in the widget — even when a category was auto-detected. The `category_unknown` widget is only shown when no check matched.
+> **Confidence note:** The detection checklist is heuristic. If the detected category seems wrong (e.g. a general wellness blog matched `spiritual-wellness-ecommerce`), or the user says so after the "Site classified as …" line, override it with the same `category_unknown` widget: render it verbatim, its select lets the operator pick the right category, and its answer is handled exactly as for an unknown site (write the chosen slug with Step 2a-4, then load that category's semantics). Don't ask in chat or with `AskUserQuestion` instead. Without an override, the widget is only shown when no check matched.
 
 ---
 
@@ -1514,8 +1576,11 @@ When `sendPrompt` fires `'Site category confirmed: <slug>'`: parse the slug, wri
 Immediately after each simulated interaction, read the dataLayer capture buffer:
 
 ```js
-window.__acoCapture.dataLayer.filter(e => e.event).map(e => e.event)
+// gtag('event', …) pushes are captured as arrays: ['event', '<name>', {…}]
+window.__acoCapture.dataLayer.map(e => e.event || (Array.isArray(e) && e[0] === 'event' && e[1])).filter(Boolean)
 ```
+
+A name that only appears in the gtag form (`['event', 'add_to_cart', {…}]`) means the site sends its ecommerce through gtag, not `{event, ecommerce}` pushes: record it as described under "Ecommerce dataLayer discovery" below.
 
 **Decision tree — trigger type per signal:**
 
@@ -1543,7 +1608,7 @@ Set `inspection.dataLayerAvailable` in the profile:
 **When `dataLayerAvailable` is true**, run the ecommerce discovery script from `references/auto-event-capture.md` (Step 7) on the product display page (PDP), cart, and order confirmation pages. This script:
 
 1. Scans `window.dataLayer` for any event with an `ecommerce` property
-2. Identifies the schema — `"ga4"` (`ecommerce.items[]`) or `"ua"` (`ecommerce.detail/add/purchase.products[]`)
+2. Identifies the schema — `"ga4"` (`ecommerce.items[]`), `"ua"` (`ecommerce.detail/add/purchase.products[]`) or `"gtag"` (GA4 sent through `gtag('event', …)`: the push is `{0:'event', 1:'<name>', 2:{items, …}}`)
 3. Maps event names to signals — these differ per client (e.g. some sites use `"productDetailView"`, GA4 sites use `"view_item"`)
 4. Shows the actual field names on the item objects (`id` vs `item_id`, `name` vs `item_name`, etc.)
 
@@ -1567,6 +1632,7 @@ The generator then automatically:
 - Sets each signal's trigger to `{ "customEvent.data.event": "<eventName>" }`
 - Uses the correct item nesting path (`ecommerce.detail.products[]` for UA, `ecommerce.items[]` for GA4)
 - Tries both GA4 and UA field name conventions (`item_id || id`, `item_name || name`, etc.)
+- For `ecommerceSchema: "gtag"`, adds a normaliser to the SDK Config's `dlListener` that reshapes each `gtag('event', name, params)` push (an Arguments object, or a plain array) to `{ event: name, ecommerce: params }`. `ecommerceEventMap` then holds the gtag event names (e.g. `"addToCart": "add_to_cart"`), and items, value, currency and `transaction_id` are read from the params (index 2). Without the normaliser the `dlListener` drops gtag pushes, because they have no `event` key.
 
 If `dataLayerAvailable` is `false` or the ecommerce discovery returns nothing, fall back to click-based triggers for addToCart and DOM/JSON-LD extraction for productView.
 
@@ -1579,7 +1645,7 @@ If `dataLayerAvailable` is `false` or the ecommerce discovery returns nothing, f
 window.__acoCapture.dataLayer = [];
 // Then: remove one item from the cart (click the × / remove / delete button)
 // Wait 1 second
-window.__acoCapture.dataLayer.filter(e => e.event).map(e => ({event: e.event, ecommerce: e.ecommerce}))
+window.__acoCapture.dataLayer.map(e => Array.isArray(e) && e[0] === 'event' ? {event: e[1], ecommerce: e[2], via: 'gtag'} : {event: e.event, ecommerce: e.ecommerce}).filter(e => e.event)
 ```
 
 Also try reducing an item's quantity to zero via the quantity input if present:
@@ -1811,7 +1877,7 @@ Fix validation errors. Report warnings as review items.
 2. For each unresolved field, diagnose the root cause:
    - **`enabled: null` on the signal** — set `enabled: true` in the profile for all signals that should be active.
    - **Unrecognised `triggerType`** — add the trigger manually to `profile.signals.<key>.triggers[]` as `{ "attributes": { "event.type": "change", "target.name": "<name>" } }`.
-   - **Unrecognised field `source` type** — check the field spec in the profile; valid source types are `dataLayer`, `type2`, `type4`, `jsonLd`, `webEvent`, `domText`, `domAttr`, `meta`, `url`, `urlSlug`, `sessionStorage`, `fallback`. Correct the profile field.
+   - **Unrecognised field `source` type** — check the field spec in the profile; valid source types are `dataLayer`, `type2`, `type4`, `jsonLd`, `webEvent`, `domText`, `domAttr`, `meta`, `url`, `urlSlug`, `sessionStorage`, `localStorage`, `windowGlobal`, `fallback`. `windowGlobal` takes a dot path off `window` (e.g. `{ "source": "windowGlobal", "path": "universal_variable.product.id" }`), made only of property names and array indexes; a missing object yields undefined, not an error. Correct the profile field.
    - **Profile field in flat format** — the patched generator handles flat `{ "source": "...", "path": "..." }` automatically. If a TODO still appears, the field may have a malformed or missing `source` key.
 3. Update the profile, then re-run `generate_sdk_patched.py`. Repeat until exit code is 0.
 4. **Never edit `// TODO:` lines directly in the config** — fix the root cause in the profile so regeneration is reproducible.
@@ -4238,6 +4304,8 @@ Open items: <any selectors that could not be confirmed — e.g. JS blocked by co
 ```
 
 If a site's cookie consent prevented JS injection during inspection, note it explicitly and mark those selectors as `Requires verification in browser after consent`.
+
+**Click triggers need `clickInfo.targetSelector`.** For a click-triggered signal (productConfiguration on size or colour buttons, for example), set `clickInfo.targetSelector` to the CSS selector of the element that should fire it (e.g. `"button.size-option"`). The generated code sends the signal only when the clicked element, or an ancestor, matches it; any other click on the page sends nothing.
 
 **Known site patterns (reference for future onboardings):**
 

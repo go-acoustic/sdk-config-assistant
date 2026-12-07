@@ -19,9 +19,25 @@ Allowed source types:
 - dataLayer
 - sessionStorage
 - localStorage
+- window global
 - AJAX response
 - customer-provided value
 - fallback/default
+
+### Profile field sources read by the generator
+
+Each field under `signals.<name>.fields` takes one `{ "source": … }` object or a `sources` list, tried in order. The generator reads `jsonLd`, `dataLayer`, `webEvent`, `type2`, `type4`, `domText`, `domAttr`, `meta`, `url`, `urlSlug`, `sessionStorage`, `localStorage`, `windowGlobal` and `fallback`.
+
+`windowGlobal` reads a JavaScript object the site puts on `window`, for example a `universal_variable` or `digitalData` object:
+
+```json
+"productId": { "sources": [
+  { "source": "windowGlobal", "path": "universal_variable.product.id" },
+  { "source": "jsonLd", "path": "0.sku" }
+] }
+```
+
+`path` is dot-separated property names or array indexes (`acme.items.0.sku`); a leading `window.` is optional. The generated code is `window?.universal_variable?.product?.id` inside a try/catch, so a missing object gives `undefined` (and the next source is tried) instead of an error. Any other character in the path fails validation and the field is left as a TODO. In the mapping table this source type is `window global`.
 
 ## Common fields
 
@@ -208,6 +224,8 @@ Required:
 
 Use `positive` when results are present and `negative` for zero results. Confirm the query parameter and result count source.
 
+**Result count element — `signals.onSiteSearch.resultCountSelector`.** When the count is only on the page (no dataLayer value), record the CSS selector of the element that holds it, e.g. `"resultCountSelector": "span.result-count"`. The generated SDK Config reads that element first and falls back to `[data-result-count],[data-total-results],[data-count]`. It takes the count from a `data-result-count` / `data-total-results` / `data-count` attribute if the element has one, otherwise the first number in its text: `"1,234 Products"` → `1234`, `"0 results"` → `0`. Point the selector at the element holding only the total, not at text such as "Showing 1–24 of 1,234", where the first number is not the total. On a dataLayer-triggered search signal the selector is used only when the push has no count. Without the field, the generator's output is unchanged.
+
 ## productConfiguration
 
 Captures a customer's intent to configure a product — selecting a colour, size, variant, or changing quantity. One signal definition can have **multiple triggers** (one per interaction type). Each trigger fires the same signal with a different `configurationType` set via the `label`.
@@ -270,6 +288,10 @@ Unlike most signals, `productConfiguration` uses a **triggers array** — one en
 ```
 
 > **Note on `target.attributes.data-colour`:** The shim now captures `data-colour`, `data-color`, `data-size`, `data-variant`, and `aria-label` on click targets. If the swatch element has `data-colour="Red"`, use `"target.attributes.data-colour"` as the triggers key. If it uses `innerText`, use `"target.attributes.innerText"`.
+
+### Click-triggered productConfiguration — `clickInfo.targetSelector`
+
+A generated click trigger (`triggerType: "click"`) matches every click on the page, so the enhance function must check what was clicked. Set `signals.productConfiguration.clickInfo.targetSelector` to the CSS selector of the swatch or size button, e.g. `"button.size-option"`. The generated code resolves the clicked element from `help.webEvent.target` (an HTML id, idType -1; an SDK XPath, idType -2, via `help.getNodeFromXpath`; or `attr=value`, idType -3) and sends the signal only when that element, or an ancestor, matches the selector (`closest()`). A click elsewhere, or one whose element cannot be found, sends nothing. The same check applies to any click-triggered signal with a `targetSelector`.
 
 ### Enhance function template (retail)
 
