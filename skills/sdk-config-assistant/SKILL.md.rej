@@ -1,0 +1,9 @@
+@@ -1018,7 +1018,7 @@
+       ```
+       Keep it as this run's Connect subscription. Show its display name in the app confirmation widget (step 4), so the user confirms the subscription and the app together.
+ 
+-   **Internal build only, when other runs share this Chrome:** if `~/.claude/phoenix/connect-browser.lock` exists, another session (a Phoenix migration run) is using Connect in this Chrome and may switch its subscription. Take the lock before step 1a and release it as soon as the credentials are read (step 6), and before any question to the user, exactly as the phoenix-auto-migrate skill describes ("Connect browser lock"). If another session holds it, wait and retry; after 30 minutes, tell the user which session holds it. Don't remove another session's lock.
++   **Internal build only, when other runs share this Chrome:** if `~/.claude/phoenix/connect-browser.lock` exists, another session (a Phoenix migration run) is using Connect in this Chrome and may switch its subscription. Take the lock before step 1a and release it as soon as the credentials are read (step 7), and before any question to the user, exactly as the phoenix-auto-migrate skill describes ("Connect browser lock"). If another session holds it, wait and retry; after 30 minutes, tell the user which session holds it. Don't remove another session's lock.
+ 
+    **"No — switch org"** on the app confirmation widget repeats this step from 1a, then steps 2–4.
+ 

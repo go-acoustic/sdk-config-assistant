@@ -1073,7 +1073,7 @@ Then silently:
    ```
    The confirm button calls `sendPrompt('Org confirmed — use app: '+btn.dataset.app)` and is disabled until a row is selected. Include a "No — switch org" secondary button, which calls `sendPrompt('Switch org')`: repeat step 1 from 1a. Show the subscription's display name (from step 1c) above the app rows: *Subscription: <name>*.
 
-4. Once the org is confirmed and the app selected, open its detail modal using the **double-click tile → View button** sequence. This is the only supported approach — do not attempt API calls, hover interactions, or direct URL navigation.
+5. Once the org is confirmed and the app selected, open its detail modal using the **double-click tile → View button** sequence. This is the only supported approach — do not attempt API calls, hover interactions, or direct URL navigation.
 
    > **CRITICAL:** Do NOT use GraphQL APIs, REST endpoints, localStorage tokens, direct URL navigation to app detail pages, or any approach not listed in steps a–d below. If any sub-step fails after one retry, render the `blocker_step_failed` widget and wait for user guidance.
 
@@ -1082,7 +1082,7 @@ Then silently:
    c. Use `mcp__Claude_in_Chrome__find` to locate the "View" button in the popup (e.g. `find({"query": "View"})`), then `computer` `left_click` it.
    d. Wait 800ms. As of 2026-12-07, View opens the app's full setup wizard (it starts on **"Before you begin"**), not a side panel. Click **Next** (`find({"query": "Next button"})` + `left_click`, 800ms wait) until the page shows **Analytics configuration**, normally twice. Read the page heading after each click; stop after four clicks without it and render `blocker_step_failed`. Older Connect UIs opened a side panel ("GENERAL SETTINGS") that already showed both values: if that panel appears instead, read it without clicking Next.
 
-5. Read the App key and Collector URL from the input fields:
+6. Read the App key and Collector URL from the input fields:
    ```js
    await new Promise(r => setTimeout(r, 600));
    const fields = Array.from(document.querySelectorAll('input')).map(function(i) { return { id: i.id, value: i.value }; }).filter(function(f) { return f.value && f.value.length > 5; });
@@ -1091,7 +1091,7 @@ Then silently:
 
    Extract: `appKey` (32-char hex) and `collectorUrl` (starts with `https://` and contains `collector`).
 
-6. Click **Cancel** to exit the wizard without saving:
+7. Click **Cancel** to exit the wizard without saving:
    ```js
    const cancelBtn = Array.from(document.querySelectorAll('button')).find(function(b) { return b.innerText.trim() === 'Cancel'; });
    if (cancelBtn) { cancelBtn.click(); }
@@ -1106,7 +1106,7 @@ Then silently:
    ```
    Use only a full 32-character key. If it is still masked or truncated, render `blocker_step_failed`: never store a truncated key.
 
-7. **Present discovered credentials in a `show_widget`** — do not bury them in an `AskUserQuestion` option description. Use this HTML (substitute actual values):
+8. **Present discovered credentials in a `show_widget`** — do not bury them in an `AskUserQuestion` option description. Use this HTML (substitute actual values):
 
 ```html
 <div style="padding:0.75rem 0;font-family:var(--font-sans)">
@@ -1130,10 +1130,10 @@ Then follow immediately with `AskUserQuestion`: **"Do these credentials look cor
 - **"Yes, correct"** — Proceed with these credentials for the onboarding.
 - **"No, use different ones"** — Show the `credentials_manual_entry` widget so the user can paste the correct values. Do NOT ask in chat text.
 
-8. **If multiple "Web and mobile" apps found:** Present the app names as pills in `AskUserQuestion` and ask the user to select the correct one first, then run steps 4–7 for the selected app.
-9. **If no "Web and mobile" app found:** Ask the user with `AskUserQuestion` (two options: **"Create one now"** / **"I'll provide them"**). If they pick "I'll provide them", fall back to that flow below. If they pick "Create one now", continue with Step 1d.
+9. **If multiple "Web and mobile" apps found:** Present the app names as pills in `AskUserQuestion` and ask the user to select the correct one first, then run steps 5–8 for the selected app.
+10. **If no "Web and mobile" app found:** Ask the user with `AskUserQuestion` (two options: **"Create one now"** / **"I'll provide them"**). If they pick "I'll provide them", fall back to that flow below. If they pick "Create one now", continue with Step 1d.
 
-**Step 1d — Create a new "Web and mobile" app (only when Step 1c step 9 found none)**
+**Step 1d — Create a new "Web and mobile" app (only when Step 1c step 10 found none)**
 
 > **Narration rule:** Do NOT describe individual browser actions. Tell the user `"Creating a new Web and mobile app in Acoustic Connect…"` as a single status line, then run all browser steps silently.
 
@@ -1205,7 +1205,7 @@ Then silently:
    document.body.innerText.includes('has been registered') ? 'app created' : 'confirmation not detected — verify manually';
    ```
 
-7. **Present the new credentials in a `show_widget`** — reuse the exact same credentials card HTML from step 7 in the existing-app flow above, substituting the newly created app's name, key, and collector URL.
+7. **Present the new credentials in a `show_widget`** — reuse the exact same credentials card HTML from step 8 in the existing-app flow above, substituting the newly created app's name, key, and collector URL.
 
 8. Follow immediately with `AskUserQuestion`: **"Does this look correct?"** — two options: **"Yes, use this app"** / **"No, something went wrong"**. If something went wrong, fall back to the "I'll provide them" flow below.
 

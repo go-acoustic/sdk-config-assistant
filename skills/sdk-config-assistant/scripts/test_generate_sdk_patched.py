@@ -479,7 +479,7 @@ class TestSearchResultCount(unittest.TestCase):
     def test_count_parsing(self):
         body = "\n".join(gen._result_count_from_dom_lines("span.result-count", target="out[i]"))
         js = (
-            "const texts = ['1,234 Products', '0 results', '57', '1.234 Artikel', '12 345 items', 'no count', null];\n"
+            "const texts = ['1,234 Products', '0 results', '57', '1.234 Artikel', '12 345 items', 'Showing 1–24 of 1,234', 'no count', null];\n"
             "const out = [];\n"
             "for (let i = 0; i < texts.length; i++) {\n"
             "  const document = { querySelector: (s) => s === 'span.result-count' && texts[i] !== null\n"
@@ -488,7 +488,9 @@ class TestSearchResultCount(unittest.TestCase):
             "}\n"
             "console.log(JSON.stringify(out));"
         )
-        self.assertEqual(_run_node(js), [1234, 0, 57, 1234, 12345, None, None])
+        # 'Showing 1–24 of 1,234' gives 1, not the total: the first number wins, which is why the
+        # docs say to point resultCountSelector at the element holding only the total.
+        self.assertEqual(_run_node(js), [1234, 0, 57, 1234, 12345, 1, None, None])
 
 
 class TestClickTargetMatch(unittest.TestCase):
