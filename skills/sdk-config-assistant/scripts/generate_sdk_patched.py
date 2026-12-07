@@ -243,8 +243,37 @@ def _source_expr(source: dict[str, Any]) -> str | None:
     if t == "urlSlug":        return "location.pathname.split('/').filter(Boolean).pop()||null"
     if t == "sessionStorage": return f"sessionStorage.getItem({key!r})"
     if t == "localStorage":   return f"localStorage.getItem({key!r})"
+    if t == "windowGlobal":   return _window_global_expr(path)
     if t == "fallback":       return repr(str(val))
     return None
+
+
+_JS_IDENT_RE = re.compile(r"^[A-Za-z_$][A-Za-z0-9_$]*$")
+
+
+def _window_global_expr(path: str) -> str | None:
+    """
+    JS expression reading a dotted path off window, e.g. "universal_variable.product.id"
+    → window.universal_variable?.product?.id. A leading "window." is optional.
+    Wrapped in try/catch so a missing global, or a getter that throws, yields undefined.
+    Each part must be a JS identifier or an array index; anything else returns None
+    (the field becomes a TODO) so profile text can never inject code.
+    """
+    parts = [p for p in path.strip().split(".") if p != ""]
+    if parts and parts[0] == "window":
+        parts = parts[1:]
+    if not parts:
+        return None
+    accessor = "window"
+    for part in parts:
+        if part.isdigit():
+            accessor += f"?.[{part}]"
+        elif _JS_IDENT_RE.match(part):
+            accessor += f"?.{part}"
+        else:
+            print(f"[ACO] WARNING: windowGlobal path {path!r} has an invalid part {part!r} — field left as TODO", file=sys.stderr)
+            return None
+    return f"(function(){{try{{return {accessor};}}catch(e){{return undefined;}}}})()"
 
 
 def _field_lines(field_specs: dict[str, Any]) -> list[str]:
@@ -298,9 +327,15 @@ def _ecommerce_items_js(signal_name: str, schema: str, custom_path: str) -> tupl
     UA   : ecommerce.detail.products[] / ecommerce.add.products[] / ecommerce.purchase.products[]
            + ecommerce.purchase.actionField for order
     custom: ecommerce.<custom_path>[]
+    gtag : GA4 via gtag('event', name, params). The dlListener normaliser turns the push
+           into {event: name, ecommerce: params}, so `ec` is the params object (index 2)
     auto : tries GA4 then UA paths — use when schema not yet confirmed
     """
-    if schema == "ga4":
+    if schema == "gtag":
+        items = "ec?.items || []"
+        action = ("{ id: ec?.transaction_id, revenue: ec?.value, currency: ec?.currency, "
+                  "tax: ec?.tax, shipping: ec?.shipping }")
+    elif schema == "ga4":
         items = "ec?.items || []"
         action = "{ id: ec?.transaction_id, revenue: ec?.value, currency: ec?.currency }"
     elif schema == "ua":
@@ -334,6 +369,27 @@ def _ecommerce_items_js(signal_name: str, schema: str, custom_path: str) -> tupl
     return items, action
 
 
+_DEFAULT_RESULT_COUNT_SELECTORS = "[data-result-count],[data-total-results],[data-count]"
+
+
+def _result_count_from_dom_lines(selector: str, target: str = "signal.numberOfResults") -> list[str]:
+    """
+    JS lines that read the search result count from the page into `target`.
+    `selector` (signals.onSiteSearch.resultCountSelector) is tried first, then the
+    default data-attribute selectors. The count comes from a data-result-count /
+    data-total-results / data-count attribute if present, otherwise from the element's
+    text, taking the first number: "1,234 Products" → 1234, "0 results" → 0.
+    """
+    return [
+        f"    const _countEl = document.querySelector({json.dumps(selector)}) || document.querySelector({json.dumps(_DEFAULT_RESULT_COUNT_SELECTORS)});",
+        "    const _countRaw = _countEl",
+        "        ? (_countEl.dataset.resultCount || _countEl.dataset.totalResults || _countEl.dataset.count || _countEl.textContent || '')",
+        "        : '';",
+        "    const _countMatch = String(_countRaw).match(/\\d{1,3}(?:[,.\\s\\u00a0]\\d{3})+(?!\\d)|\\d+/);",
+        f"    {target} = _countMatch ? parseInt(_countMatch[0].replace(/\\D/g, ''), 10) : null;",
+    ]
+
+
 def _enhance_from_web_event(signal_name: str, fields: dict[str, Any], profile: dict[str, Any]) -> str:
     """
     Generate an enhance function that reads from help.webEvent (dataLayer push).
@@ -359,8 +415,16 @@ def _enhance_from_web_event(signal_name: str, fields: dict[str, Any], profile: d
 
     if signal_name in ("addToCart", "productView", "productConfiguration", "order"):
         items_expr, action_expr = _ecommerce_items_js(signal_name, schema, custom_path)
+        if schema == "gtag":
+            lines += [
+                "    // gtag('event', name, params): the dlListener normaliser sends {event: name, ecommerce: params}.",
+                "    // Index 2 is read too, in case a push reaches here without being normalised.",
+                "    const _gtagData = help.webEvent?.customEvent?.data || {};",
+                "    const ec = _gtagData.ecommerce || _gtagData[2] || {};",
+            ]
+        else:
+            lines.append("    const ec = help.webEvent?.customEvent?.data?.ecommerce;")
         lines += [
-            "    const ec = help.webEvent?.customEvent?.data?.ecommerce;",
             f"    const items = {items_expr};",
             "    const item = items[0] || {};",
             f"    const actionField = {action_expr};",
@@ -428,7 +492,10 @@ def _enhance_from_web_event(signal_name: str, fields: dict[str, Any], profile: d
                 ]
     elif signal_name == "identification":
         lines += [
-            "    const dlData = help.webEvent?.customEvent?.data;",
+            ("    const dlData = help.webEvent?.customEvent?.data?.ecommerce || help.webEvent?.customEvent?.data?.[2]"
+             " || help.webEvent?.customEvent?.data; // gtag: event params"
+             if schema == "gtag" else
+             "    const dlData = help.webEvent?.customEvent?.data;"),
             "    const dlEmail = dlData?.email || dlData?.user_email || dlData?.userEmail || null;",
             "    const loginMethod = dlData?.method || dlData?.loginMethod || 'email';",
             "    if (dlEmail && /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(dlEmail)) {",
@@ -451,7 +518,10 @@ def _enhance_from_web_event(signal_name: str, fields: dict[str, Any], profile: d
         search_param = profile.get("settings", {}).get("searchParameter", "q")
         lines += [
             "    // Read from dlListener data first; fall back to URL search param",
-            "    const dlData = help.webEvent?.customEvent?.data || {};",
+            ("    const dlData = help.webEvent?.customEvent?.data?.ecommerce || help.webEvent?.customEvent?.data?.[2]"
+             " || help.webEvent?.customEvent?.data || {}; // gtag: event params"
+             if schema == "gtag" else
+             "    const dlData = help.webEvent?.customEvent?.data || {};"),
             "    // Try common field name patterns across different dataLayer implementations",
             "    const dlSearchTerm = dlData?.search_keyword || dlData?.searchTerm",
             "        || dlData?.query || dlData?.search_term || dlData?.term || null;",
@@ -460,6 +530,13 @@ def _enhance_from_web_event(signal_name: str, fields: dict[str, Any], profile: d
             "    const dlCount = dlData?.total_number_of_items ?? dlData?.numberOfResults",
             "        ?? dlData?.resultCount ?? dlData?.total_results ?? null;",
             "    signal.numberOfResults = dlCount !== null ? Number(dlCount) : null;",
+        ]
+        count_sel = profile.get("signals", {}).get("onSiteSearch", {}).get("resultCountSelector", "")
+        if count_sel:
+            lines.append("    if (signal.numberOfResults === null) {")
+            lines += ["    " + ln for ln in _result_count_from_dom_lines(count_sel)]
+            lines.append("    }")
+        lines += [
             "    signal.effect = signal.numberOfResults === 0 ? 'negative' : 'positive';",
         ]
     else:
@@ -472,6 +549,41 @@ def _enhance_from_web_event(signal_name: str, fields: dict[str, Any], profile: d
     return "\n".join(lines)
 
 
+def _clicked_element_match_lines(target_sel: str) -> list[str]:
+    """
+    JS lines that resolve the clicked element from the SDK's Type 4 webEvent and stop
+    the signal unless it is, or sits inside, an element matching `target_sel`.
+
+    help.webEvent.target is a description of the element, not the element itself:
+    target.id is an HTML id (idType -1), an SDK XPath (idType -2, resolved with
+    help.getNodeFromXpath) or "attr=value" (idType -3). Matching on the clicked element
+    (with closest(), so a click on a span inside the button counts) stops a
+    click-triggered signal firing on every click on the page. If the element cannot be
+    resolved the signal is not sent.
+    """
+    sel = json.dumps(target_sel)
+    return [
+        f"    // Only the clicked element counts: it must match {sel} or sit inside one.",
+        "    const _clicked = help.webEvent?.target || {};",
+        "    let _clickedEl = null;",
+        "    try {",
+        "        if (_clicked.idType === -1 || _clicked.idType === 'HTML_ID') {",
+        "            _clickedEl = document.getElementById(_clicked.id);",
+        "        } else if (_clicked.idType === -2 || _clicked.idType === 'XPATH') {",
+        "            _clickedEl = help.getNodeFromXpath(_clicked.id);",
+        "        } else if (_clicked.idType === -3 || _clicked.idType === 'ATTRIBUTE_ID') {",
+        "            const _eq = String(_clicked.id).indexOf('=');",
+        "            if (_eq > 0) {",
+        "                _clickedEl = document.querySelector('[' + String(_clicked.id).slice(0, _eq) + '=\"'",
+        "                    + CSS.escape(String(_clicked.id).slice(_eq + 1)) + '\"]');",
+        "            }",
+        "        }",
+        "    } catch (e) { _clickedEl = null; }",
+        f"    const target = _clickedEl && _clickedEl.closest ? _clickedEl.closest({sel}) : null;",
+        "    if (!target) return false; // not a click on the configured element",
+    ]
+
+
 def _enhance_from_click(signal_name: str, click_info: dict[str, Any], fields: dict[str, Any]) -> str:
     """
     Generate an enhance function for a click-triggered signal (type 4 fallback).
@@ -481,8 +593,7 @@ def _enhance_from_click(signal_name: str, click_info: dict[str, Any], fields: di
     if click_info:
         target_sel = click_info.get("targetSelector", "")
         if target_sel:
-            lines.append(f"    const target = document.querySelector({target_sel!r});")
-            lines.append("    if (!target) return false;")
+            lines += _clicked_element_match_lines(target_sel)
     field_lines = _field_lines(fields)
     lines += field_lines if field_lines else ["    // TODO: extract signal fields from DOM"]
     lines += [
@@ -673,6 +784,42 @@ def _update_privacy_targets(js: str, profile: dict[str, Any]) -> str:
     return js.replace(marker, comment + extra + "\n                " + marker, 1)
 
 
+# gtag('event', name, params) pushes an Arguments object {0:'event', 1:name, 2:params} into
+# the dataLayer. The base dlListener only forwards pushes that have an `event` key, so
+# without this every gtag push is dropped. Injected only for ecommerceSchema "gtag".
+_GTAG_NORMALISER_SRC = """\
+function normaliseGtagPush(arg) {
+            // gtag('event', name, params) pushes an Arguments object (a plain array in some
+            // tag setups): {0: 'event', 1: name, 2: params}. Reshape it to {event, ecommerce}
+            // so the allow-list, the customEvent.data.event trigger and enhance can read it.
+            try {
+                if (arg && typeof arg === "object" && arg.event === undefined
+                        && arg[0] === "event" && typeof arg[1] === "string") {
+                    return { event: arg[1], ecommerce: (arg[2] && typeof arg[2] === "object") ? arg[2] : {}, gtag: true };
+                }
+            } catch (e) {}
+            return arg;
+        }
+
+        """
+
+
+def _inject_gtag_normaliser(js: str) -> str:
+    """Make the base dlListener forward gtag pushes, live and replayed, as {event, ecommerce}."""
+    listener_anchor = "function dlListener(arg) {"
+    replay_anchor = "window.__tempDataLayer.forEach((oldEvent) => {"
+    if listener_anchor not in js or replay_anchor not in js:
+        print("[ACO] WARNING: dlListener not found in base JS — gtag pushes will not be forwarded", file=sys.stderr)
+        return js
+    js = js.replace(
+        listener_anchor,
+        _GTAG_NORMALISER_SRC + listener_anchor + "\n            arg = normaliseGtagPush(arg);",
+        1,
+    )
+    js = js.replace(replay_anchor, "window.__tempDataLayer.map(normaliseGtagPush).forEach((oldEvent) => {", 1)
+    return js
+
+
 def configure_init_log_signal(base_js: str, profile: dict[str, Any]) -> str:
     settings = profile.get("settings", {})
     customer = profile.get("customer", {})
@@ -717,6 +864,8 @@ def configure_init_log_signal(base_js: str, profile: dict[str, Any]) -> str:
     )
     if has_dl_signals and dl_available:
         js = js.replace('// "dlListener"', '"dlListener"', 1)
+        if inspection.get("ecommerceSchema") == "gtag":
+            js = _inject_gtag_normaliser(js)
 
     # --- Per-signal configuration ---
     for profile_key, cfg_key in SIGNAL_KEY_MAP.items():
@@ -790,14 +939,21 @@ def configure_init_log_signal(base_js: str, profile: dict[str, Any]) -> str:
             enhance_body = _enhance_from_click(profile_key, click_info, fields)
         elif profile_key == "onSiteSearch":
             search_param = profile.get("settings", {}).get("searchParameter", "q")
+            count_sel = sig_def.get("resultCountSelector", "")
+            if count_sel:
+                count_lines = _result_count_from_dom_lines(count_sel)
+            else:
+                count_lines = [
+                    "    const resultsEl = document.querySelector('[data-result-count],[data-total-results],[data-count]');",
+                    "    signal.numberOfResults = resultsEl",
+                    "        ? parseInt(resultsEl.dataset.resultCount || resultsEl.dataset.totalResults || resultsEl.dataset.count || 0)",
+                    "        : null;",
+                ]
             enhance_body = "\n".join([
                 "    // URL-only fallback (no dataLayer) — used when triggerType is load/click",
                 f"    signal.searchTerm = (new URLSearchParams(location.search)).get({search_param!r}) || null;",
                 "    if (!signal.searchTerm) return false; // required — only fires on search result pages",
-                "    const resultsEl = document.querySelector('[data-result-count],[data-total-results],[data-count]');",
-                "    signal.numberOfResults = resultsEl",
-                "        ? parseInt(resultsEl.dataset.resultCount || resultsEl.dataset.totalResults || resultsEl.dataset.count || 0)",
-                "        : null;",
+                *count_lines,
                 "    signal.effect = signal.numberOfResults === 0 ? 'negative' : 'positive';",
                 "    signal.audience = help.retrieve('audience') || {};",
                 "    return signal;",

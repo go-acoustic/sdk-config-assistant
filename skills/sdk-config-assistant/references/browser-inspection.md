@@ -124,8 +124,16 @@ When allowed to observe an interaction, instrument pushes without changing paylo
   if (!Array.isArray(layer) || layer.__acoObserved) return false;
   const originalPush = layer.push.bind(layer);
   layer.__acoObservedEvents = [];
+  // Best-effort copy that can never block the site's push: gtag() pushes an Arguments
+  // object, which structuredClone rejects. Same copy rule as auto-event-capture.md Step 1.
+  const copy = (item) => {
+    const src = Object.prototype.toString.call(item) === '[object Arguments]' ? Array.from(item) : item;
+    try { return structuredClone(src); } catch (e1) {
+      try { return JSON.parse(JSON.stringify(src)); } catch (e2) { return { __acoUncloneable: String(e1 && e1.name || e1) }; }
+    }
+  };
   layer.push = (...items) => {
-    layer.__acoObservedEvents.push(...structuredClone(items));
+    try { layer.__acoObservedEvents.push(...items.map(copy)); } catch (e) { /* never block the site */ }
     return originalPush(...items);
   };
   layer.__acoObserved = true;

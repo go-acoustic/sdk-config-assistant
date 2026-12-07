@@ -301,6 +301,8 @@ Fired when your website pushes an event to a data layer (GA4, Adobe, custom). Re
 { attributes: { "customEvent.name": "dlListener", "customEvent.data.event": "purchase" } }
 ```
 
+**gtag pushes (`inspection.ecommerceSchema: "gtag"`).** A site that sends GA4 with `gtag('event', 'add_to_cart', { items: [...], value, currency })` pushes an Arguments object into the dataLayer — `{ 0: "event", 1: "add_to_cart", 2: { items, value, currency, transaction_id, ... } }` — with no `event` key, so the standard dlListener ignores it. For profiles with `ecommerceSchema: "gtag"` the generator adds a `normaliseGtagPush()` step to the dlListener (for live pushes and for pushes made before the SDK Config loaded). It reshapes the push to `{ event: <index 1>, ecommerce: <index 2>, gtag: true }` and works for Arguments objects and plain arrays alike. The allow-list, the `customEvent.data.event` trigger and the GA4 item paths then work as for any other push; the generated enhance functions read the params from `customEvent.data.ecommerce`, falling back to index `2`. Other `ecommerceSchema` values leave the dlListener unchanged.
+
 ---
 
 ### Type 5 — Custom events (formSubmit and others)

@@ -273,5 +273,285 @@ class TestLoadBase(unittest.TestCase):
         cdn.assert_called_once()
         self.assertIn("jsonLdGet: jsonLdGet,", js)
 
+
+# ---------------------------------------------------------------------------
+# Live-run fixes (2026-12-07): gtag pushes, windowGlobal source, search result count,
+# click-triggered signals matched on the clicked element.
+# Synthetic fixture only (Acme Retail) — this file is ported to a public repo.
+# ---------------------------------------------------------------------------
+import copy  # noqa: E402
+import difflib  # noqa: E402
+import json  # noqa: E402
+import shutil  # noqa: E402
+import subprocess  # noqa: E402
+
+_NODE = shutil.which("node")
+
+
+def _acme_profile():
+    return {
+        "customer": {"name": "Acme Retail", "productionDomain": "www.acmeretail.com",
+                     "appKey": "TEST_APP_KEY", "collectorUrl": "https://collector.example.com",
+                     "dataLayerName": "dataLayer"},
+        "settings": {"mode": "test", "implementationMode": "guided", "emailCapture": "disabled",
+                     "searchParameter": "q"},
+        "inspection": {"dataLayerAvailable": True,
+                       "ecommerceEventMap": {"productView": "view_item", "addToCart": "add_to_cart",
+                                             "order": "purchase"}},
+        "signals": {
+            "pageView": {"enabled": True, "triggerType": "load"},
+            "productView": {"enabled": True, "triggerType": "dataLayer"},
+            "addToCart": {"enabled": True, "triggerType": "dataLayer"},
+            "order": {"enabled": True, "triggerType": "dataLayer"},
+            "onSiteSearch": {"enabled": True, "triggerType": "load"},
+        },
+    }
+
+
+def _configure(profile):
+    with redirect_stderr(io.StringIO()):
+        base = gen.load_base(None)
+        return gen.configure_init_log_signal(base, profile)
+
+
+def _changed_lines(a, b):
+    return [ln for ln in difflib.unified_diff(a.splitlines(), b.splitlines(), lineterm="", n=0)
+            if ln[:1] in "+-" and not ln.startswith(("+++", "---"))]
+
+
+def _run_node(js):
+    out = subprocess.run([_NODE, "-e", js], capture_output=True, text=True, timeout=30)
+    if out.returncode != 0:
+        raise AssertionError(out.stderr)
+    return json.loads(out.stdout.strip().splitlines()[-1])
+
+
+class TestGtagSchema(unittest.TestCase):
+    def _gtag(self):
+        p = _acme_profile()
+        p["inspection"]["ecommerceSchema"] = "gtag"
+        return p
+
+    def test_normaliser_injected_for_gtag(self):
+        js = _configure(self._gtag())
+        self.assertIn("function normaliseGtagPush(arg)", js)
+        self.assertIn("arg = normaliseGtagPush(arg);", js)
+        self.assertIn("window.__tempDataLayer.map(normaliseGtagPush).forEach", js)
+        self.assertIn('arg[0] === "event" && typeof arg[1] === "string"', js)
+
+    def test_enhance_reads_params_from_index_2(self):
+        js = _configure(self._gtag())
+        self.assertIn("const ec = _gtagData.ecommerce || _gtagData[2] || {};", js)
+        self.assertIn("signal.orderId = actionField?.id || ec?.transaction_id || null;", js)
+        self.assertIn("{ id: ec?.transaction_id, revenue: ec?.value, currency: ec?.currency, tax: ec?.tax, shipping: ec?.shipping }", js)
+        # triggers still match the event name, which the normaliser takes from index 1
+        self.assertIn('"customEvent.data.event": "add_to_cart"', js)
+
+    def test_gtag_search_reads_params(self):
+        p = self._gtag()
+        p["signals"]["onSiteSearch"]["triggerType"] = "dataLayer"
+        p["inspection"]["ecommerceEventMap"]["onSiteSearch"] = "search"
+        js = _configure(p)
+        self.assertIn("help.webEvent?.customEvent?.data?.ecommerce || help.webEvent?.customEvent?.data?.[2]", js)
+
+    def test_non_gtag_profiles_unchanged(self):
+        for schema in (None, "ga4", "ua", "auto"):
+            p = _acme_profile()
+            if schema:
+                p["inspection"]["ecommerceSchema"] = schema
+            js = _configure(p)
+            self.assertNotIn("normaliseGtagPush", js)
+            self.assertNotIn("_gtagData", js)
+            self.assertIn("    const ec = help.webEvent?.customEvent?.data?.ecommerce;", js)
+
+    def test_gtag_differs_from_ga4_only_in_gtag_lines(self):
+        ga4 = _acme_profile()
+        ga4["inspection"]["ecommerceSchema"] = "ga4"
+        changed = _changed_lines(_configure(ga4), _configure(self._gtag()))
+        self.assertTrue(changed)
+        for ln in changed:
+            self.assertRegex(ln, r"gtag|Gtag|__tempDataLayer|const ec =|actionField = |^\+\s*$|^\+\s*(//|try|if|&&|return|\}|\} catch)",
+                             f"unexpected change: {ln}")
+
+    @unittest.skipUnless(_NODE, "node not installed")
+    def test_normaliser_handles_arguments_and_arrays(self):
+        src = gen._GTAG_NORMALISER_SRC
+        js = src + """
+function gtagArgs() { return arguments; }
+const a = normaliseGtagPush(gtagArgs('event', 'add_to_cart', {items: [{item_id: 'ACME-1'}], value: 9.5, currency: 'GBP'}));
+const b = normaliseGtagPush(['event', 'purchase', {transaction_id: 'T1', value: 20}]);
+const c = normaliseGtagPush({event: 'view_item', ecommerce: {items: []}});
+const d = normaliseGtagPush(gtagArgs('config', 'G-TEST'));
+console.log(JSON.stringify({a, b, c, d: d[0]}));
+"""
+        r = _run_node(js)
+        self.assertEqual(r["a"], {"event": "add_to_cart", "gtag": True,
+                                  "ecommerce": {"items": [{"item_id": "ACME-1"}], "value": 9.5, "currency": "GBP"}})
+        self.assertEqual(r["b"]["event"], "purchase")
+        self.assertEqual(r["b"]["ecommerce"]["transaction_id"], "T1")
+        self.assertEqual(r["c"], {"event": "view_item", "ecommerce": {"items": []}})
+        self.assertEqual(r["d"], "config")
+
+
+class TestWindowGlobalSource(unittest.TestCase):
+    def test_expression(self):
+        expr = gen._source_expr({"source": "windowGlobal", "path": "universal_variable.product.id"})
+        self.assertEqual(
+            expr, "(function(){try{return window?.universal_variable?.product?.id;}catch(e){return undefined;}})()")
+        self.assertEqual(gen._source_expr({"source": "windowGlobal", "path": "window.acme.items.0.sku"}),
+                         "(function(){try{return window?.acme?.items?.[0]?.sku;}catch(e){return undefined;}})()")
+
+    def test_unsafe_path_rejected(self):
+        with redirect_stderr(io.StringIO()):
+            self.assertIsNone(gen._source_expr({"source": "windowGlobal", "path": "a.b);alert(1"}))
+            self.assertIsNone(gen._source_expr({"source": "windowGlobal", "path": ""}))
+
+    def test_validator_flags_bad_path(self):
+        import validate_profile as vp
+        p = _acme_profile()
+        p["signals"]["productView"]["fields"] = {"productId": {"source": "windowGlobal", "path": "x[0]"}}
+        errors, _ = vp.validate(p)
+        self.assertTrue(any("windowGlobal" in e for e in errors))
+        p["signals"]["productView"]["fields"] = {"productId": {"sources": [{"source": "windowGlobal", "path": "acme.product.id"}]}}
+        errors, _ = vp.validate(p)
+        self.assertFalse(any("windowGlobal" in e for e in errors))
+
+    def test_validator_ecommerce_schema(self):
+        import validate_profile as vp
+        p = _acme_profile()
+        p["inspection"]["ecommerceSchema"] = "gtag"
+        _, warnings = vp.validate(p)
+        self.assertFalse(any("ecommerceSchema" in w for w in warnings))
+        p["inspection"]["ecommerceSchema"] = "ga3"
+        _, warnings = vp.validate(p)
+        self.assertTrue(any("ecommerceSchema" in w for w in warnings))
+
+    @unittest.skipUnless(_NODE, "node not installed")
+    def test_missing_global_yields_undefined(self):
+        expr = gen._source_expr({"source": "windowGlobal", "path": "universal_variable.product.id"})
+        r = _run_node(
+            "globalThis.window = {};"
+            f"const missing = {expr};"
+            "window.universal_variable = {product: {id: 'ACME-42'}};"
+            f"const found = {expr};"
+            "Object.defineProperty(window, 'universal_variable', {get() { throw new Error('boom'); }});"
+            f"const thrown = {expr};"
+            "console.log(JSON.stringify({missing: missing === undefined, found, thrown: thrown === undefined}));"
+        )
+        self.assertEqual(r, {"missing": True, "found": "ACME-42", "thrown": True})
+
+
+_OLD_SEARCH_COUNT = (
+    "    const resultsEl = document.querySelector('[data-result-count],[data-total-results],[data-count]');\n"
+    "    signal.numberOfResults = resultsEl\n"
+    "        ? parseInt(resultsEl.dataset.resultCount || resultsEl.dataset.totalResults || resultsEl.dataset.count || 0)\n"
+    "        : null;\n"
+)
+
+
+class TestSearchResultCount(unittest.TestCase):
+    def test_default_unchanged(self):
+        js = _configure(_acme_profile())
+        self.assertIn(_OLD_SEARCH_COUNT, js)
+        self.assertNotIn("_countEl", js)
+
+    def test_selector_used_with_default_fallback(self):
+        p = _acme_profile()
+        p["signals"]["onSiteSearch"]["resultCountSelector"] = "span.result-count"
+        js = _configure(p)
+        self.assertNotIn(_OLD_SEARCH_COUNT, js)
+        self.assertIn('document.querySelector("span.result-count") || '
+                      'document.querySelector("[data-result-count],[data-total-results],[data-count]")', js)
+
+    def test_selector_on_datalayer_path_only_when_count_missing(self):
+        p = _acme_profile()
+        p["signals"]["onSiteSearch"]["triggerType"] = "dataLayer"
+        p["inspection"]["ecommerceEventMap"]["onSiteSearch"] = "search"
+        before = _configure(p)
+        self.assertNotIn("_countEl", before)
+        p["signals"]["onSiteSearch"]["resultCountSelector"] = "span.result-count"
+        after = _configure(p)
+        self.assertIn("    if (signal.numberOfResults === null) {", after)
+        for ln in _changed_lines(before, after):
+            self.assertTrue(ln.startswith("+"), f"existing line removed: {ln}")
+
+    @unittest.skipUnless(_NODE, "node not installed")
+    def test_count_parsing(self):
+        body = "\n".join(gen._result_count_from_dom_lines("span.result-count", target="out[i]"))
+        js = (
+            "const texts = ['1,234 Products', '0 results', '57', '1.234 Artikel', '12 345 items', 'Showing 1–24 of 1,234', 'no count', null];\n"
+            "const out = [];\n"
+            "for (let i = 0; i < texts.length; i++) {\n"
+            "  const document = { querySelector: (s) => s === 'span.result-count' && texts[i] !== null\n"
+            "      ? { dataset: {}, textContent: texts[i] } : null };\n"
+            "  (function () {\n" + body + "\n  })();\n"
+            "}\n"
+            "console.log(JSON.stringify(out));"
+        )
+        # 'Showing 1–24 of 1,234' gives 1, not the total: the first number wins, which is why the
+        # docs say to point resultCountSelector at the element holding only the total.
+        self.assertEqual(_run_node(js), [1234, 0, 57, 1234, 12345, 1, None, None])
+
+
+class TestClickTargetMatch(unittest.TestCase):
+    def _profile(self, click_info):
+        p = _acme_profile()
+        p["signals"]["productConfiguration"] = {
+            "enabled": True, "triggerType": "click", "clickInfo": click_info,
+            "fields": {"productId": {"source": "jsonLd", "path": "0.sku"}},
+        }
+        return p
+
+    def test_matches_clicked_element(self):
+        js = _configure(self._profile({"targetSelector": "button.size-option"}))
+        self.assertIn('_clickedEl.closest("button.size-option")', js)
+        self.assertIn("help.getNodeFromXpath(_clicked.id)", js)
+        self.assertNotIn("document.querySelector('button.size-option')", js)
+        self.assertIn('"event.type": "click"', js)
+
+    def test_no_target_selector_unchanged(self):
+        js = _configure(self._profile({}))
+        self.assertNotIn("_clickedEl", js)
+        self.assertIn("signal.productId = help.jsonLdGet('0.sku');", js)
+
+    @unittest.skipUnless(_NODE, "node not installed")
+    def test_only_matching_click_fires(self):
+        enhance = gen._enhance_from_click("productConfiguration", {"targetSelector": "button.size-option"},
+                                          {"configurationType": {"source": "fallback", "value": "size"}})
+        js = (
+            "const els = {\n"
+            "  'size-m': { closest: (s) => s === 'button.size-option' ? {id: 'size-m'} : null },\n"
+            "  'logo':   { closest: () => null },\n"
+            "};\n"
+            "const document = { getElementById: (id) => els[id] || null, querySelector: () => null };\n"
+            "function enhance(signal, help) {\n" + enhance + "\n}\n"
+            "const mk = (target) => ({ webEvent: { target }, getNodeFromXpath: (x) => els[JSON.parse(x)[0][0]] || null,\n"
+            "  retrieve: () => ({}) });\n"
+            "const r = [\n"
+            "  enhance({}, mk({ id: 'size-m', idType: -1 })),\n"
+            "  enhance({}, mk({ id: 'logo', idType: -1 })),\n"
+            "  enhance({}, mk({ id: '[[\"size-m\"]]', idType: -2 })),\n"
+            "  enhance({}, mk({ id: 'missing', idType: -1 })),\n"
+            "  enhance({}, mk({})),\n"
+            "];\n"
+            "console.log(JSON.stringify(r.map((x) => x ? x.configurationType : false)));"
+        )
+        self.assertEqual(_run_node(js), ["size", False, "size", False, False])
+
+    @unittest.skipUnless(_NODE, "node not installed")
+    def test_generated_sample_parses(self):
+        p = self._profile({"targetSelector": "button.size-option"})
+        p["inspection"]["ecommerceSchema"] = "gtag"
+        p["signals"]["onSiteSearch"]["resultCountSelector"] = "span.result-count"
+        p["signals"]["productView"]["fields"] = {
+            "productId": {"sources": [{"source": "windowGlobal", "path": "universal_variable.product.id"}]}}
+        js = _configure(p)
+        with tempfile.TemporaryDirectory() as d:
+            f = pathlib.Path(d) / "acme.js"
+            f.write_text(gen.build_full_sdk(js, p), encoding="utf-8")
+            out = subprocess.run([_NODE, "--check", str(f)], capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
