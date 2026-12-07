@@ -1,6 +1,6 @@
 ---
 name: sdk-config-assistant
-description: Inspect live customer websites with an available browser automation tool and generate safe, review-ready Acoustic Tealeaf/Connect JavaScript signal configurations and reusable customer mapping JSON. Use for new customer SDK Config onboarding, auditing or updating initLogSignal(), mapping page/product/cart/order/form/search/media signals, inspecting runtime DOM/dataLayer/network state, validating payloads, or producing implementation and test plans. Only supported in Claude Cowork (for now).
+description: Inspect live customer websites with an available browser automation tool and generate safe, review-ready Acoustic Tealeaf/Connect JavaScript signal configurations and reusable customer mapping JSON. Use for new customer SDK Config onboarding, auditing or updating initLogSignal(), mapping page/product/cart/order/form/search/media signals, inspecting runtime DOM/dataLayer/network state, validating payloads, or producing implementation and test plans. Runs in Claude Cowork and in Claude Code (Code tab of Claude Desktop, VS Code, JetBrains or a terminal) with Claude in Chrome.
 ---
 
 # SDK-config-assistant
@@ -173,7 +173,7 @@ This skill executes two kinds of mechanical work: (1) navigating live pages and 
   - Any sentence that describes what was just seen, what just happened, or what is about to happen ← FORBIDDEN
   - The ONLY permitted output between consecutive tool calls is a single plain status line immediately before the next tool call (e.g. "Navigating to Sign-in page."). If no status line is needed, emit nothing.
 - Post-tool prose is only permitted when a step explicitly requires surfacing a validation error or unresolvable blocker to the user.
-- **Three documented exceptions, all in the Pre-step:** its opening line (said before the storage check, so the very first thing the user sees explains itself), its `workspace_required` fallback text (said when the widget renderer is unavailable), and the folder-layout notice (said only when `migrate_layout.py` moved something). All are verbatim scripts in this skill, not narration — say them in full or not at all. A blocker the user has to clear is never reported as a bare status line.
+- **Four documented exceptions, all in the Pre-step:** its opening line (said before the storage check, so the very first thing the user sees explains itself), its `workspace_required` fallback text (said when the widget renderer is unavailable), the Claude Code folder line (said once in Code, naming the folder in use), and the folder-layout notice (said only when `migrate_layout.py` moved something). All are verbatim scripts in this skill, not narration — say them in full or not at all. A blocker the user has to clear is never reported as a bare status line.
 - Note: `show_widget` elicit form submissions appear in chat as a user message containing the submitted field values — this is platform behavior and cannot be suppressed. It is not skill commentary.
 
 **No session-resume defect recap (HARD STOP):** When resuming from a compacted session or a conversation summary, never open with a description of prior skill defects — e.g. "Two skill defects in my previous run:", "In the last session I violated:", or any sentence recapping prior mistakes before the first tool call. Resume immediately at the next defined step with zero preamble. Prior run issues belong in `inspection.findings[]`, not in chat.
@@ -222,6 +222,21 @@ This order is **authoritative**. No later widget definition, step, or routing in
 
 ---
 
+## Running in Claude Code
+
+This skill was written for Claude Cowork and names Cowork's tools. In Claude Code it runs the same steps, with these substitutions. Everything else, including every gate, widget and guardrail, is unchanged.
+
+| Where this skill says | In Claude Code use |
+|---|---|
+| The folder added to the session (`/sessions/<id>/mnt`) | `scripts/storage_root.py`: `Acoustic SDK Configs` in the user's Documents folder, or `SDK_CONFIG_ROOT` (Pre-step) |
+| `mcp__cowork__present_files` | `SendUserFile` with the same files (`display: "attach"`). The rules on what may be presented don't change: the profile JSON and the handoff copies are never sent |
+| `mcp__cowork__read_widget_context` | Nothing to call: a widget's `sendPrompt` arrives as the next user message. Parse it from there |
+| `mcp__Claude_in_Chrome__<tool>` | `mcp__claude-in-chrome__<tool>` (the same tool, lower-case server name). Load them with one `ToolSearch` before the Chrome pre-flight; `list_connected_browsers` is among them. Use Claude in Chrome, not the app's built-in browser: the user is signed in to Acoustic Connect there |
+
+**Run every command from this skill's base directory.** Its snippets use relative paths (`scripts/…`, `assets/…`, `docs/…`), and Claude Code resets the shell's working directory between calls when it is outside the session's folders. So start each Bash call with `cd "<this skill's base directory>" &&`.
+
+**Close the Chrome tabs you opened** when the run ends, unless one is waiting for the user (a sign-in, for example).
+
 ## Pre-step: Ensure persistent profile storage
 
 **Run this before Step 0, every time the skill starts.**
@@ -233,24 +248,22 @@ This order is **authoritative**. No later widget definition, step, or routing in
 Then check whether a folder has been added to the session context — a real folder on the user's computer, not just the ephemeral sandbox. A folder added to a Project's context is available to every session in that Project, so it shows up here the same way. Run:
 
 ```bash
-python3 -c "
-import glob
-# Detect the mount root, NOT the profiles directory inside it. Confirmed on Claude
-# Desktop 2026-09: with no folder added, /sessions does not exist at all (both
-# /sessions/*/mnt and /sessions/* glob empty); adding one creates /sessions/<id>/mnt
-# and the folder's contents appear directly beneath it. Testing for the profiles
-# subdirectory instead would report 'not_connected' for a newly added empty folder,
-# leaving the gate unsatisfiable until the user happened to create the directory by hand.
-mnt = glob.glob('/sessions/*/mnt')
-print('connected' if mnt else 'not_connected')
-"
+python3 scripts/storage_root.py --check
 ```
+
+It prints `<status>|<surface>|<folder>`. Read only the status, `connected` or `not_connected`, to decide what happens next. `scripts/storage_root.py` finds the folder in this order:
+
+- **Cowork:** the folder added to the session, which appears at `/sessions/<id>/mnt`. With no folder added, `/sessions` does not exist at all (confirmed on Claude Desktop 2026-09). The check tests the mount itself, never the profiles directory inside it, so a newly added empty folder counts as connected.
+- **Claude Code** (the Code tab of Claude Desktop, VS Code, JetBrains or a terminal, on macOS or Windows): Code has no "add a folder" step, so the skill uses `Acoustic SDK Configs` in the user's Documents folder and creates it if it is missing. The folder sits outside any git repository, so customer data can't be committed by accident. This check therefore always prints `connected` in Code.
+- **`SDK_CONFIG_ROOT`**, when set in the environment, overrides both. A Code user on Linux, or anyone who wants another folder, sets it.
+
+**Claude Code only — say this once, verbatim, when the surface is `code` or `custom`**, with the third field as `<folder>`: *"Profiles and generated files will be saved in `<folder>` on this computer."* In Code that path is real on the user's machine, so naming it is correct (contrast Cowork, where `/sessions/...` is never shown).
 
 **If a folder IS available** (`connected`): first bring the folder up to the current layout, then create `sdk-config-assistant/profiles/` inside it if it is not already there. A first run against a newly added folder is the normal case, so an empty folder is expected here — not an error:
 
 ```bash
-python3 scripts/migrate_layout.py "$(ls -d /sessions/*/mnt | head -1)"
-mkdir -p /sessions/*/mnt/sdk-config-assistant/profiles/
+python3 scripts/migrate_layout.py "$(python3 scripts/storage_root.py)"
+mkdir -p "$(python3 scripts/storage_root.py)/sdk-config-assistant/profiles/"
 ```
 
 **Folder layout.** Everything these skills write sits under the added folder, one subfolder per skill, and every site folder is named after the site's production hostname exactly as the handoff computes it (`host` in E-3: lower case, scheme, path and port removed, `www.` kept):
@@ -347,7 +360,7 @@ When `sendPrompt` fires `'Folder added — continue'`: re-run the bash check. If
 
 Then `AskUserQuestion` with exactly these three options — this keeps the gate click-only, and gives the user a way out that isn't a dead end:
 
-- **"I've added a folder — check again"** → re-run the bash check. If a folder is now available, proceed to Step 0. If not, say which path was checked (`/sessions/*/mnt/`), then re-present this question.
+- **"I've added a folder — check again"** → re-run the bash check. If a folder is now available, proceed to Step 0. If not, say which path was checked (`/sessions/*/mnt/` in Cowork), then re-present this question.
 - **"Explain that again"** → re-output the text above verbatim, then re-present this question.
 - **"Stop for now"** → end the run cleanly: confirm that nothing was saved and that the skill can be started again once a folder is available. Do not proceed to Step 0, and do not start inspecting a site.
 
@@ -387,7 +400,7 @@ After SDK Config generation and upload are complete, **persist the website profi
 **Step 0a — Scan for saved profiles.**
 
 ```bash
-ls /sessions/*/mnt/sdk-config-assistant/profiles/*.json 2>/dev/null | grep -v '\.analytics\.json$' || echo "NO_PROFILES"
+ls "$(python3 scripts/storage_root.py)"/sdk-config-assistant/profiles/*.json 2>/dev/null | grep -v '\.analytics\.json$' || echo "NO_PROFILES"
 ```
 
 If `NO_PROFILES` or the directory doesn't exist: show the `no_profiles_found` widget using `mcp__visualize__show_widget` (title: `no_profiles_found`, loading: `"Checking profiles…"`). Do not output prose.
@@ -431,7 +444,9 @@ If profiles exist, read each one's `customer.name` and `customer.productionDomai
 python3 -c "
 import json, glob, pathlib
 # Use glob to find the profiles dir regardless of session name
-dirs = glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+dirs = glob.glob(MNT + '/sdk-config-assistant/profiles')
 if not dirs:
     print('NO_PROFILES'); exit()
 # Exclude .analytics.json sidecars — only operational profiles are selectable
@@ -474,7 +489,9 @@ The answer maps back to the profile slug (e.g. "Acme Retail" → `acmeretail`, "
 ```bash
 python3 -c "
 import json, glob, pathlib
-dirs = glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+dirs = glob.glob(MNT + '/sdk-config-assistant/profiles')
 if not dirs: print('{}'); exit()
 p = pathlib.Path(dirs[0]) / '<SLUG>.json'
 print(json.dumps(json.loads(p.read_text()), indent=2))
@@ -498,7 +515,9 @@ def write_atomic(path, text):
     json.loads(tmp.read_text())
     os.replace(tmp, path)
 try:
-    mnt = glob.glob('/sessions/*/mnt')
+    import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+    from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+    mnt = glob.glob(MNT)
     root = pathlib.Path(mnt[0])
     pp = root/'sdk-config-assistant'/'profiles'/(os.environ['SLUG'] + '.json')
     prof = json.loads(pp.read_text())
@@ -648,7 +667,9 @@ This reads only `coding-result.json` in the handed-off folder, never anything el
 
 ```python
 import json, glob as _glob, pathlib
-_dirs = _glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+_dirs = _glob.glob(MNT + '/sdk-config-assistant/profiles')
 profile_path = pathlib.Path(_dirs[0]) / '<SLUG>.json'
 profile = json.loads(profile_path.read_text())
 bundle = profile.get('acoustic', {}).get('sdkBundle', {})
@@ -660,7 +681,9 @@ print('pending' if bundle.get('validated') == False else 'not_pending')
 
 ```python
 import json, glob as _glob, pathlib
-_dirs = _glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+_dirs = _glob.glob(MNT + '/sdk-config-assistant/profiles')
 profile_path = pathlib.Path(_dirs[0]) / '<SLUG>.json'
 profile = json.loads(profile_path.read_text())
 ss = profile.get('acoustic', {}).get('signalStatus', {})
@@ -714,11 +737,11 @@ Ask: **"Should I wait for Chrome, or continue in guided mode?"** If guided, set 
 
 ---
 
-This skill only works in Claude Cowork (for now). It relies on the Claude in Chrome browser automation tool, which is not available in other Claude Code surfaces.
+This skill runs in Claude Cowork and in Claude Code (see **Running in Claude Code**). It relies on the Claude in Chrome browser automation tool.
 
 Use the best available interactive browser surface as the primary inspection tool:
 
-- In Claude Cowork, prefer Claude for Chrome or a configured browser/Playwright MCP server.
+- In Claude Cowork or Claude Code, prefer Claude in Chrome or a configured browser/Playwright MCP server.
 - If no browser automation tool is available, use guided mode and clearly mark runtime mappings as unverified.
 
 Do not replace live browser inspection with HTTP fetches, source-only scraping, or assumptions about client-rendered pages.
@@ -1405,7 +1428,9 @@ Using the output from Step 2a-2 and the checklist from `references/site-category
 ```python
 import json, pathlib, glob as _glob
 
-_dirs = _glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+_dirs = _glob.glob(MNT + '/sdk-config-assistant/profiles')
 profile_path = pathlib.Path(_dirs[0]) / '<SLUG>.json'
 profile = json.loads(profile_path.read_text())
 profile.setdefault('customer', {})
@@ -1756,7 +1781,7 @@ The output folder is always `sdk-config-assistant/<host>/` in the added folder, 
 PROFILE=/absolute/path/website-profile.json
 HOST=$(PYTHONPATH=scripts python3 -c "import json,sys,migrate_layout as m; print(m.host_of((json.load(open(sys.argv[1])).get('customer') or {}).get('productionDomain')))" "$PROFILE")
 [ -z "$HOST" ] && { echo 'ERROR: customer.productionDomain missing from profile'; exit 1; }
-OUT="$(ls -d /sessions/*/mnt | head -1)/sdk-config-assistant/$HOST"
+OUT="$(python3 scripts/storage_root.py)/sdk-config-assistant/$HOST"
 python3 scripts/validate_profile.py "$PROFILE"
 PYTHONPATH=scripts python3 scripts/generate_sdk_patched.py \
   "$PROFILE" \
@@ -1988,7 +2013,9 @@ Immediately after a successful generation, write the config state back to the we
 import json, pathlib, datetime, glob as _glob
 
 # Locate the persistent profiles directory
-_dirs = _glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+_dirs = _glob.glob(MNT + '/sdk-config-assistant/profiles')
 if not _dirs:
     raise SystemExit('Profiles root not found — no folder added to this session. Re-run the Pre-step storage check.')
 profiles_dir = pathlib.Path(_dirs[0])
@@ -2042,7 +2069,9 @@ Immediately after writing the profile state, locate the output files and call `m
 import glob as _glob, pathlib
 
 host = '<HOST>'  # the site's output folder name — HOST from Step 9 Step B
-_out_dirs = _glob.glob(f'/sessions/*/mnt/sdk-config-assistant/{host}')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+_out_dirs = _glob.glob(MNT + f'/sdk-config-assistant/{host}')
 out_dir = _out_dirs[0] if _out_dirs else None
 
 if out_dir:
@@ -2162,7 +2191,9 @@ Also include sections: **Verifying the SDK Config is loaded**, **What to look fo
 
 ```python
 import json, pathlib, glob as _glob, datetime
-_dirs = _glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+_dirs = _glob.glob(MNT + '/sdk-config-assistant/profiles')
 profile_path = pathlib.Path(_dirs[0]) / '<SLUG>.json'
 profile = json.loads(profile_path.read_text())
 signal_status = profile.get('acoustic', {}).get('signalStatus', {})
@@ -2185,7 +2216,9 @@ Build `SIGNAL_MATRIX_ROWS` in Python before calling `show_widget`. One row per i
 ```python
 import json, pathlib, glob as _glob
 
-_dirs = _glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+_dirs = _glob.glob(MNT + '/sdk-config-assistant/profiles')
 profile = json.loads((pathlib.Path(_dirs[0]) / '<SLUG>.json').read_text())
 signal_status = profile.get('acoustic', {}).get('signalStatus', {})
 
@@ -2355,7 +2388,9 @@ function submitMatrix() {
 ```python
 import json, glob as _glob, pathlib
 
-_dirs = _glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+_dirs = _glob.glob(MNT + '/sdk-config-assistant/profiles')
 profile_path = pathlib.Path(_dirs[0]) / '<SLUG>.json'
 profile = json.loads(profile_path.read_text())
 profile['acoustic']['sdkBundle']['validated'] = False
@@ -2376,7 +2411,9 @@ When `sendPrompt` fires `'ValidationMatrix: {...}'`, parse the JSON and update t
 ```python
 import json, pathlib, glob as _glob, datetime
 
-_dirs = _glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+_dirs = _glob.glob(MNT + '/sdk-config-assistant/profiles')
 profile_path  = pathlib.Path(_dirs[0]) / '<SLUG>.json'
 profile      = json.loads(profile_path.read_text())
 signal_status = profile['acoustic']['signalStatus']
@@ -2526,7 +2563,9 @@ function submitIssueReasons() {
 ```python
 import json, pathlib, glob as _glob, datetime
 
-_dirs = _glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+_dirs = _glob.glob(MNT + '/sdk-config-assistant/profiles')
 profile_path  = pathlib.Path(_dirs[0]) / '<SLUG>.json'
 profile       = json.loads(profile_path.read_text())
 signal_status = profile['acoustic']['signalStatus']
@@ -2697,7 +2736,9 @@ After updating profile and correction history:
 ```python
 import json, pathlib, glob as _glob
 
-_dirs = _glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+_dirs = _glob.glob(MNT + '/sdk-config-assistant/profiles')
 profile_path  = pathlib.Path(_dirs[0]) / '<SLUG>.json'
 profile       = json.loads(profile_path.read_text())
 signal_status = profile['acoustic']['signalStatus']
@@ -2791,7 +2832,9 @@ Show with `mcp__visualize__show_widget` (title: `signal_retest_matrix`, loading:
 ```python
 import json, pathlib, glob as _glob, datetime
 
-_dirs = _glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+_dirs = _glob.glob(MNT + '/sdk-config-assistant/profiles')
 profile_path  = pathlib.Path(_dirs[0]) / '<SLUG>.json'
 profile       = json.loads(profile_path.read_text())
 signal_status = profile['acoustic']['signalStatus']
@@ -2891,7 +2934,9 @@ Once `issue_signals` are all resolved (each is either `passed`, `escalated`, `bl
 ```python
 import json, pathlib, glob as _glob
 
-_dirs = _glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+_dirs = _glob.glob(MNT + '/sdk-config-assistant/profiles')
 profile = json.loads((pathlib.Path(_dirs[0]) / '<SLUG>.json').read_text())
 ss = profile['acoustic']['signalStatus']
 
@@ -2933,7 +2978,9 @@ When SI-J finds every signal resolved — the user's submission of a fully resol
 1. **Set `settings.mode = "production"` in the profile** and write it to disk. `validate_profile.py` accepts `"test"` and `"production"`, plus `"real"`, the older name for production that profiles saved by earlier versions may still hold; both production names produce the same flags. (`sdkBundle.mode` below is a separate field and also says `"production"`.)
 ```python
 import json, pathlib, glob as _glob
-_dirs = _glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+_dirs = _glob.glob(MNT + '/sdk-config-assistant/profiles')
 profile_path = pathlib.Path(_dirs[0]) / '<SLUG>.json'
 profile = json.loads(profile_path.read_text())
 profile['settings']['mode'] = 'production'
@@ -3030,7 +3077,9 @@ Read the website profile to check for a previously uploaded asset:
 
 ```python
 import json, pathlib, glob as _glob
-_dirs = _glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+_dirs = _glob.glob(MNT + '/sdk-config-assistant/profiles')
 profile_path = pathlib.Path(_dirs[0]) / '<SLUG>.json'
 profile = json.loads(profile_path.read_text())
 existing_uuid = profile.get('acoustic', {}).get('assetUuid', '')
@@ -3045,7 +3094,9 @@ Check the profile for a saved `subscriptionId` (the media library org identifier
 
 ```python
 import json, pathlib, glob as _glob
-_dirs = _glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+_dirs = _glob.glob(MNT + '/sdk-config-assistant/profiles')
 p = json.loads((pathlib.Path(_dirs[0]) / '<SLUG>.json').read_text())
 sub_id = p.get('acoustic', {}).get('subscriptionId', '')
 print('subscriptionId:', sub_id or '(none)')
@@ -3113,7 +3164,9 @@ Call `mcp__visualize__show_widget` (title: `org_confirmation`) — substitute `C
 
 ```python
 import json, pathlib, glob as _glob
-_dirs = _glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+_dirs = _glob.glob(MNT + '/sdk-config-assistant/profiles')
 _pf = pathlib.Path(_dirs[0]) / '<SLUG>.json'
 p = json.loads(_pf.read_text())
 p.setdefault('acoustic', {})
@@ -3214,7 +3267,9 @@ The SDK Config is ~40KB — too large for a single `javascript_tool` call. Split
 python3 - <<'EOF'
 import math, re, sys
 import glob as _g
-_out = sorted(_g.glob('/sessions/*/mnt/sdk-config-assistant/*/acoConnectSdkConfig-{SLUG}.js'), key=__import__('os').path.getmtime, reverse=True)
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+_out = sorted(_g.glob(MNT + '/sdk-config-assistant/*/acoConnectSdkConfig-{SLUG}.js'), key=__import__('os').path.getmtime, reverse=True)
 if not _out: sys.exit('SDK Config not found under sdk-config-assistant/*/ for {SLUG}')
 path = _out[0]
 content = open(path).read()
@@ -3239,7 +3294,9 @@ Replace `{SLUG}` with the actual slug (e.g. `acmeretail`). This verifies the fil
 ```bash
 python3 - <<'EOF'
 import base64, math, glob as _g, os
-_f = sorted(_g.glob('/sessions/*/mnt/sdk-config-assistant/*/acoConnectSdkConfig-{SLUG}.js'), key=os.path.getmtime, reverse=True)
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+_f = sorted(_g.glob(MNT + '/sdk-config-assistant/*/acoConnectSdkConfig-{SLUG}.js'), key=os.path.getmtime, reverse=True)
 if not _f:
     _f = ['/root/.claude/skills/sdk-config-assistant/outputs/{SLUG}/acoConnectSdkConfig-{SLUG}.js']
 content = open(_f[0], 'rb').read()
@@ -3728,7 +3785,9 @@ Substitute `SDK_FILENAME` and `DELIVERY_URL` with the values retrieved by the JS
 
 ```python
 import json, pathlib, glob as _glob
-_dirs = _glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+_dirs = _glob.glob(MNT + '/sdk-config-assistant/profiles')
 profile_path = pathlib.Path(_dirs[0]) / '<SLUG>.json'
 profile = json.loads(profile_path.read_text())
 escalated = [
@@ -3832,7 +3891,9 @@ profile["acoustic"]["sdkConfigurationComplete"] = True
 profile_path.write_text(json.dumps(profile, indent=2))
 
 # Copy to persistent profiles/ index so Step 0 can find it next time
-_dirs = _glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+_dirs = _glob.glob(MNT + '/sdk-config-assistant/profiles')
 if not _dirs:
     raise SystemExit('Profiles root not found — no folder added to this session. Re-run the Pre-step storage check.')
 profiles_dir = pathlib.Path(_dirs[0])
@@ -3893,7 +3954,9 @@ Read the current signal status to determine what still needs attention:
 
 ```python
 import json, pathlib, glob as _glob
-_dirs = _glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+_dirs = _glob.glob(MNT + '/sdk-config-assistant/profiles')
 profile       = json.loads((pathlib.Path(_dirs[0]) / '<SLUG>.json').read_text())
 ss            = profile['acoustic']['signalStatus']
 corrected     = [s for s, v in ss.items() if v.get('correctionHistory') and v.get('validationResult') != 'escalated']
@@ -4228,7 +4291,9 @@ def env_json(key, default):
 def env_bool(key):
     return os.environ.get(key, 'false').lower() == 'true'
 
-dirs = glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+dirs = glob.glob(MNT + '/sdk-config-assistant/profiles')
 if not dirs:
     print('WARNING: profiles dir not found — analytics not saved'); sys.exit(0)
 
@@ -4662,7 +4727,9 @@ entry = {
 if comment_raw:
     entry['comment'] = comment_raw[:2000]
 
-dirs = glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+dirs = glob.glob(MNT + '/sdk-config-assistant/profiles')
 if not dirs:
     print('WARNING: profiles dir not found'); sys.exit(0)
 
@@ -4707,7 +4774,9 @@ import json, os, pathlib, glob, datetime, sys
 slug = os.environ.get('SLUG','')
 run_id = os.environ.get('RUN_ID','')
 
-dirs = glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+dirs = glob.glob(MNT + '/sdk-config-assistant/profiles')
 if not dirs:
     print('WARNING: profiles dir not found'); sys.exit(0)
 
@@ -4872,7 +4941,9 @@ Keep `HANDOFF_SURFACE` until E-5. Every E-4 run after a yes passes it (`cancelle
 ```bash
 SLUG="<SLUG>" python3 -c "
 import json, os, re, glob, pathlib
-mnt = glob.glob('/sessions/*/mnt')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+mnt = glob.glob(MNT)
 if not mnt: print('ERROR|no_folder'); raise SystemExit
 root = pathlib.Path(mnt[0])
 p = json.loads((root/'sdk-config-assistant'/'profiles'/(os.environ['SLUG']+'.json')).read_text())
@@ -4923,7 +4994,9 @@ run_id, readiness = os.environ.get('RUN_ID',''), os.environ.get('READINESS','')
 now = datetime.datetime.utcnow()
 iso = now.strftime('%Y-%m-%dT%H:%M:%SZ')
 
-mnt = glob.glob('/sessions/*/mnt')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+mnt = glob.glob(MNT)
 if not mnt: out('failed', reason='no_folder')
 root = pathlib.Path(mnt[0])
 cfg_root = root/'sdk-config-assistant'
@@ -5069,7 +5142,9 @@ Non-critical: if it fails, continue without comment.
 ```bash
 SLUG="<SLUG>" RUN_ID="<RUN_ID>" HANDOFF_CHOICE="<declined|cancelled|new|replaced|alongside|failed>" HANDOFF_SURFACE="<desktop|vscode_or_terminal|>" python3 -c "
 import json, os, glob, pathlib, datetime
-d = glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+d = glob.glob(MNT + '/sdk-config-assistant/profiles')
 if d:
     p = pathlib.Path(d[0]) / (os.environ['SLUG'] + '.analytics.json')
     if p.exists():
@@ -5112,7 +5187,7 @@ Show `mcp__visualize__show_widget` (title: `handoff_complete`, loading: `"Finish
 
 Keep the click-path wording to what the table says: the Code tab, the local environment, the folder and the worktree option are the states the coding assistant needs (its session check stops in a cloud session or a temporary worktree). Don't add menu names or button labels beyond them.
 
-Describe the location only relative to the added folder. Never print a `/sessions/<id>/mnt/...` path, because it doesn't exist on the user's machine.
+Describe the location only relative to the added folder. In Cowork, never print a `/sessions/<id>/mnt/...` path, because it doesn't exist on the user's machine. In Claude Code the folder is real (`Acoustic SDK Configs` in Documents, or `SDK_CONFIG_ROOT`), so name it in full.
 
 After the widget, output the single close line: "Session closed. Run the skill again whenever you're ready for the next customer." The session is then closed exactly as for `'Session complete'`. Do not run 14b-D again, and do not retain any customer context, `runId` or analytics variables.
 
