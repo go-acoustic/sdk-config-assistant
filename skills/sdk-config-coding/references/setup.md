@@ -17,6 +17,9 @@ session, worktree) must have passed before this file is followed.
 - "Setup mode" in the skill reads it when the user runs
   `/sdk-config-assistant:sdk-config-coding setup`, or asks to set up, repair or
   re-check the skill's browser tooling, or to switch Chrome mode.
+- Step 0 reads it on `MCP_MOVE_OFFER` when the user agrees to move from this skill's own
+  `sdk-chrome-devtools` server to the `chrome-devtools-mcp` plugin. Do only Step 2 for
+  that, then go back to the site work.
 
 ## Step 0 — Locate the marker file
 
@@ -35,12 +38,16 @@ mkdir -p "$(dirname "$STATE_FILE")"
 Read the marker if it exists (`cat "$STATE_FILE"`). Use its contents to pre-mark steps as
 already done and skip straight past them unless the user wants to redo one. A marker with
 no `chromeMode` (written by an earlier version, `"version": 1`) means `dedicated` — that is
-what those installs were set up as. You'll write the marker in Step 1 and again in the
-final step.
+what those installs were set up as. A marker with `"mcp": "done"` and no `mcpServer`
+(`"version"` 1 or 2) means this skill's own `sdk-chrome-devtools` server: that was the only
+kind before. You'll write the marker in Step 1, in Step 2 and again in the final step,
+always by merging into it, so that no step loses what an earlier one recorded.
 
 Then confirm the plan with the user in one line ("I'll walk through Chrome profile →
-MCP → launch alias → Tampermonkey → optional ESLint, skipping anything already done")
-and proceed. If the user only wants specific steps, jump to those.
+MCP → launch alias → optional ESLint, skipping anything already done") and proceed. If the
+user only wants specific steps, jump to those. Tampermonkey (Step 4) isn't part of the
+walkthrough: the skill tests through network mocks and needs no extension for that. Run Step 4
+only when the user asks for it, or when the skill sends you there.
 
 ## Step 1 — Choose the Chrome profile (per-machine)
 
@@ -79,28 +86,19 @@ existing dedicated Chrome profile at `~/.chrome-acoustic-profile`" and recommend
 - `NO_CHROME` → Chrome isn't installed at the standard path; stop and ask the user to
   install Google Chrome before continuing.
 
-**Write `chromeMode` to the marker immediately** (not just in the final step): the MCP
-launcher (`~/.claude/sdk-config-coding/chrome-devtools-mcp.sh`) reads it at startup to
-decide how to connect. Merge into any existing marker rather than overwriting other steps, e.g.:
+**Write `chromeMode` to the marker immediately** (not just in the final step): this skill's
+own MCP launcher (`~/.claude/sdk-config-coding/chrome-devtools-mcp.sh`) reads it at startup
+to decide how to connect, and Step 2 reads it to write the plugin's connection settings.
+The script merges into any existing marker rather than overwriting other steps:
 
 ```bash
-STATE_FILE="$HOME/.claude/sdk-config-coding/setup-state.json"
-MODE="dedicated"   # or "default"
-mkdir -p "$(dirname "$STATE_FILE")"
-if [ -f "$STATE_FILE" ] && grep -q '"chromeMode"' "$STATE_FILE"; then
-  sed -i '' "s/\"chromeMode\"[[:space:]]*:[[:space:]]*\"[a-z]*\"/\"chromeMode\": \"$MODE\"/" "$STATE_FILE"
-elif [ -f "$STATE_FILE" ]; then
-  sed -i '' "s/^{/{\\
-  \"chromeMode\": \"$MODE\",/" "$STATE_FILE"
-else
-  printf '{\n  "version": 2,\n  "chromeMode": "%s"\n}\n' "$MODE" > "$STATE_FILE"
-fi
-cat "$STATE_FILE"
+node "${CLAUDE_PLUGIN_ROOT}/skills/sdk-config-coding/scripts/devtools_mcp.mjs" set-marker version=3 chromeMode=dedicated   # or chromeMode=default
 ```
 
 **Switching mode** on a re-run: never delete `~/.chrome-acoustic-profile` when moving to
 default — tell the user it's kept, so switching back is instant. After the marker changes,
-the MCP must reconnect to pick up the new mode (see Step 2).
+the MCP must pick up the new mode: with the plugin (`mcpServer: "plugin"`), Step 2 rewrites
+its config file; with either server, it then has to reconnect (see Step 2).
 
 **Switching from default back to dedicated:** remind the user to turn remote debugging
 **off** at `chrome://inspect/#remote-debugging` in their everyday Chrome. While it's on, that
@@ -132,25 +130,136 @@ Remote debugging has to be switched on once inside the user's everyday Chrome:
 Mark `chromeProfile: "done"` (the "profile" here is the default one), or `"skipped"` if
 the user declines.
 
-## Step 2 — Register and verify the MCP (per-machine)
+## Step 2 — Connect the Chrome DevTools MCP (per-machine)
 
-The Chrome DevTools MCP is not bundled with the plugin (a plugin-level server would start
-for every `sdk-config-assistant` user). This step registers it for this user only, as the
-user-scoped server `sdk-chrome-devtools`.
+The skill drives Chrome through the Chrome DevTools MCP (`chrome-devtools-mcp`). It isn't
+bundled with `sdk-config-assistant` (a plugin-level server would start for every user of
+that plugin). There are two ways to get it, and the marker's `mcpServer` records which one
+this machine uses:
 
-### Register
+| | **The `chrome-devtools-mcp` plugin** (recommended, `mcpServer: "plugin"`) | **This skill's own server** (`mcpServer: "sdk-chrome-devtools"`) |
+|---|---|---|
+| What it is | The Chrome DevTools team's Claude Code plugin (marketplace repo `ChromeDevTools/chrome-devtools-mcp`). Its server is `plugin:chrome-devtools-mcp:chrome-devtools`, tools `mcp__plugin_chrome-devtools-mcp_chrome-devtools__*` | A user-scoped server registered by this setup, tools `mcp__sdk-chrome-devtools__*` |
+| How it connects | Through chrome-devtools-mcp's own config file, `~/.config/cd4a/config.json`, which setup writes | Through the flags in `~/.claude/sdk-config-coding/chrome-devtools-mcp.sh` |
+| Also gives | The plugin's own DevTools skills (performance, memory leaks, accessibility, troubleshooting) | — |
+| Needs | The `claude` command (or the binary running this session) to install the plugin | Nothing more |
 
-Copy the launcher to its fixed location (always, so a re-run picks up plugin updates),
-check the session's `PATH` for what the MCP and its registration need, and check whether the
-server is registered. The `claude` command isn't always on `PATH`: a user who only runs
-Claude Code from Claude Desktop's Code tab may never have installed the CLI, and Desktop
-sessions take only `PATH` from the shell profile. So the check falls back to the binary
-running this session (`CLAUDE_CODE_EXECPATH`), and then to reading `~/.claude.json`:
+Recommend the plugin. Use this skill's own server when the plugin can't be used (no
+`claude` command, or the plugin starts its server with flags of its own), when the user
+declines the plugin, or when they keep their current `sdk-chrome-devtools` setup. Never set
+up both: a user with both would run two DevTools servers in every Claude Code session.
+
+### Check
+
+Read the Chrome mode from the marker (written in Step 1), then run the check. It looks for
+Node, the `claude` command, the plugin, chrome-devtools-mcp's config file and an existing
+`sdk-chrome-devtools` registration. The `claude` command isn't always on `PATH`: a user who
+only runs Claude Code from Claude Desktop's Code tab may never have installed the CLI, and
+Desktop sessions take only `PATH` from the shell profile, so the check falls back to the
+binary running this session (`CLAUDE_CODE_EXECPATH`):
+
+```bash
+node "${CLAUDE_PLUGIN_ROOT}/skills/sdk-config-coding/scripts/devtools_mcp.mjs" status || echo NODE_MISSING
+```
+
+It prints one line per finding:
+
+- `NODE_MISSING` or `NPX_MISSING` → Node.js isn't on this session's `PATH`, and the MCP
+  server starts with `npx`, so it can't run either way. Stop and tell the user. If Node.js is
+  installed (for example through nvm or Homebrew), the shell profile that puts it on `PATH`
+  isn't the one this session read: Claude Desktop reads `PATH` from the login shell profile,
+  so the line that adds Node belongs in `~/.zprofile` (or `~/.zshrc`). Fix that, or install
+  Node.js LTS, then start a new session (see "Starting a new session" below) and re-run
+  setup. If they'd rather not, mark `mcp: "skipped"` and move to Step 3.
+- `NO_CLI` → the plugin can't be installed from here. Use "The sdk-chrome-devtools route"
+  (for a user who already has that server, that just re-checks it).
+- `PLUGIN_FLAGS=<flags>` → the installed plugin starts its server with flags of its own,
+  which override the config file. Tell the user and use "The sdk-chrome-devtools route".
+- `PLUGIN_DATA_CONFIG=<path>` (can appear with any of the others) → a `cd4a.config.json`
+  exists in the plugin's data folder (or in `$PLUGIN_DATA`). chrome-devtools-mcp reads that
+  file before `CONFIG_PATH` if its server is given `PLUGIN_DATA`, which Claude Code isn't
+  known to do. Tell the user the file is there and that it may take priority. Don't change
+  or delete it: carry on, and let "Verify" decide, since its `mock_network` check shows
+  whether the server read the settings this setup writes.
+- With `NO_CLI` or `PLUGIN_FLAGS=`, if this run came from Step 0's offer to move, tell the user why
+  the move can't happen here, and run `devtools_mcp.mjs set-marker pluginOffer=declined` so
+  Step 0 stops offering it. Setup mode can still try again later.
+- `MARKER_SERVER=plugin` → this machine uses the plugin. With `PLUGIN_ENABLED` and
+  `CONFIG_OK`, carry on to "Verify". Otherwise (for example after switching Chrome mode, or
+  the plugin was disabled), follow "The plugin route" and do only the steps still needed.
+- `MARKER_SERVER=sdk-chrome-devtools` → this machine uses this skill's own server. If this
+  run came from Step 0's offer to move, or the user asked to move to the plugin, follow "The
+  plugin route": it leaves the current server alone until the plugin is verified. Otherwise
+  tell the user in a sentence that the plugin is now recommended, and ask whether to move or
+  keep the current server. Keep → follow "The sdk-chrome-devtools route", which re-checks it.
+- `MARKER_SERVER=none` → first setup, or the MCP step was skipped before. Offer "The plugin
+  route" on its own, with skipping the MCP as the only other choice: don't list this skill's
+  own server alongside it, since it's a fallback, not an equal option. If the user declines
+  the plugin for a reason other than not wanting browser tooling at all, offer "The
+  sdk-chrome-devtools route" then.
+
+### The plugin route
+
+Before changing anything, tell the user what this does, and ask:
+
+- It installs the Chrome DevTools team's `chrome-devtools-mcp` plugin for their user
+  (`PLUGIN_MISSING`), or enables it (`PLUGIN_DISABLED`). It is then available in all their
+  Claude Code sessions.
+- It writes chrome-devtools-mcp's config file (`CONFIG_PATH`). That file applies to every
+  chrome-devtools-mcp started without flags on this Mac, not only to this skill: the
+  plugin's server will connect to the dedicated Chrome on port 9222 (or attach to their
+  everyday Chrome in default mode) instead of opening a Chrome of its own. If
+  `PLUGIN_ENABLED`, they already use the plugin, so say that this changes how it behaves for
+  them. If `CONFIG_DIFFERENT=<json>`, show what is there now and the result of the dry run
+  below.
+- With `LEGACY_REGISTERED`, their `sdk-chrome-devtools` server is left in place until the
+  plugin is verified, and removed only if they agree (see "Removing sdk-chrome-devtools").
+
+**1. Install or enable the plugin** (skip when `PLUGIN_ENABLED`). Use the printed `CLI`
+path and `PLUGIN_ID`:
+
+```bash
+"CLI" plugin marketplace add ChromeDevTools/chrome-devtools-mcp   # only when MARKETPLACE_MISSING
+"CLI" plugin install PLUGIN_ID                                     # PLUGIN_MISSING
+"CLI" plugin enable PLUGIN_ID                                      # PLUGIN_DISABLED
+```
+
+If a command fails, show the user its output and use "The sdk-chrome-devtools route"
+instead (or keep the current `sdk-chrome-devtools` server, if they have it). Nothing else has
+changed yet.
+
+**2. Write the connection settings.** Show the user the dry run, then write:
+
+```bash
+node "${CLAUDE_PLUGIN_ROOT}/skills/sdk-config-coding/scripts/devtools_mcp.mjs" write-config --dry-run
+node "${CLAUDE_PLUGIN_ROOT}/skills/sdk-config-coding/scripts/devtools_mcp.mjs" write-config
+```
+
+It sets `browserUrl` (`http://127.0.0.1:9222`, dedicated) or `autoConnect` (default),
+removes any other connection setting, sets `categoryNetworkMocks` (the `mock_network` tools
+the skill uses) and keeps any other settings. The first time it changes an existing file it
+saves a copy next to it (`CONFIG_BACKUP=<path>`). `CONFIG_INVALID` → the file isn't valid
+JSON; show the user the path and ask them to fix or remove it. Never delete it yourself.
+
+**3. Load it.** A newly installed or enabled plugin isn't loaded into the current session:
+start a new session (see "Starting a new session" below). If the plugin was already enabled,
+its running server still has the old settings: ask the user to reconnect it (`/mcp` →
+`plugin:chrome-devtools-mcp:chrome-devtools` → reconnect) or start a new session. Then
+carry on to "Verify".
+
+Don't write `mcpServer: "plugin"` to the marker yet. Until "Verify" passes, the marker still
+says which server to use, so a user moving from `sdk-chrome-devtools` keeps a working setup
+if anything goes wrong.
+
+### The sdk-chrome-devtools route
+
+This registers this skill's own server for this user only, as the user-scoped server
+`sdk-chrome-devtools`. Copy the launcher to its fixed location (always, so a re-run picks up
+plugin updates), then check whether the server is registered:
 
 ```bash
 D="$HOME/.claude/sdk-config-coding"; mkdir -p "$D"
 cp "${CLAUDE_PLUGIN_ROOT}/skills/sdk-config-coding/bin/chrome-devtools-mcp.sh" "$D/" && chmod +x "$D/chrome-devtools-mcp.sh" && echo LAUNCHER_OK
-command -v npx >/dev/null 2>&1 && echo NPX_OK || echo NPX_MISSING
 CLI=$(command -v claude 2>/dev/null); [ -z "$CLI" ] && [ -x "${CLAUDE_CODE_EXECPATH:-}" ] && CLI="$CLAUDE_CODE_EXECPATH"
 if [ -n "$CLI" ]; then
   echo "CLI=$CLI"
@@ -163,13 +272,7 @@ fi
 
 - `LAUNCHER_OK` missing → the copy failed (check that the source path exists); stop and
   tell the user.
-- `NPX_MISSING` → Node.js isn't on this session's `PATH`, and the MCP launcher starts the
-  server with `npx`, so it can't run. Stop and tell the user. If Node.js is installed (for
-  example through nvm or Homebrew), the shell profile that puts it on `PATH` isn't the one
-  this session read: Claude Desktop reads `PATH` from the login shell profile, so the line
-  that adds Node belongs in `~/.zprofile` (or `~/.zshrc`). Fix that, or install Node.js LTS,
-  then start a new session (see "Starting a new session" below) and re-run setup. If they'd
-  rather not, mark `mcp: "skipped"` and move to Step 3. `MCP_UNKNOWN` is the same cause.
+- `MCP_UNKNOWN` → Node.js isn't on `PATH`; see `NPX_MISSING` under "Check".
 - `MCP_REGISTERED` → carry on to "Verify".
 - `MCP_MISSING` with `CLI=<path>` → explain that this adds a user-level MCP server to their
   Claude Code config (`~/.claude.json`), available in all their Claude Code sessions —
@@ -229,26 +332,61 @@ skips what's done.
 
 ### Verify
 
-The MCP starts through `~/.claude/sdk-config-coding/chrome-devtools-mcp.sh`, which picks
-the connection from `chromeMode`: `--browser-url=http://127.0.0.1:9222` for dedicated,
-`--autoConnect` for default. If `chromeMode` was just written or changed in Step 1, the
-running MCP is still on the old setting — **stop and ask the user to reconnect it** (`/mcp`
-→ select `sdk-chrome-devtools` → reconnect), or start a new session (see "Starting a new
-session" above), and wait for them to
-confirm before testing. Warn them that `/mcp` will probably already show it as connected: that's the
-old connection, and it may even work (e.g. an everyday Chrome with remote debugging on is
-reachable on 9222), but it isn't the mode they chose. Reconnect anyway.
+Verify the server being set up: the plugin's (`mcp__plugin_chrome-devtools-mcp_chrome-devtools__*`
+tools) on the plugin route, `sdk-chrome-devtools` (`mcp__sdk-chrome-devtools__*`) on the
+other. Call only that server's tools here, even if the session has both.
 
-Confirm the MCP is running with the chosen mode's flag before calling `list_pages`:
+If `chromeMode` was just written or changed in Step 1, or the plugin's config file was just
+written, the running server is still on the old setting — **stop and ask the user to
+reconnect it** (`/mcp` → select `plugin:chrome-devtools-mcp:chrome-devtools` or
+`sdk-chrome-devtools` → reconnect), or start a new session (see "Starting a new session"
+above), and wait for them to confirm before testing. Warn them that `/mcp` will probably
+already show it as connected: that's the old connection, and it may even work (e.g. an
+everyday Chrome with remote debugging on is reachable on 9222), but it isn't the mode they
+chose. Reconnect anyway.
+
+If the server didn't connect (its tools are missing, or `/mcp` shows it failed), read its
+log before suggesting a cause. Don't guess: a reconnect can't fix most start-up failures.
 
 ```bash
-pgrep -fl "^npm exec chrome-devtools-mcp@latest" | grep -o -e "--autoConnect" -e "--browser-url=[^ ]*" -e "--categoryNetworkMocks" | sort -u
+for d in "$HOME/Library/Caches" "${XDG_CACHE_HOME:-$HOME/.cache}"; do
+  command ls -t "$d"/claude-cli-nodejs/*/mcp-logs-plugin-chrome-devtools-mcp-chrome-devtools/*.jsonl 2>/dev/null
+done | head -1 | xargs -I{} grep -o '"error":"[^"]*' {} | tail -3
 ```
 
-Expect `--autoConnect` for default or `--browser-url=http://127.0.0.1:9222` for dedicated,
-plus `--categoryNetworkMocks` (it turns on the `mock_network` tools the skill uses).
-Other Claude sessions or plugins may run their own `chrome-devtools-mcp`, so both can appear.
-If the expected flag is missing, the reconnect hasn't happened yet.
+(For `sdk-chrome-devtools`, the folder is `mcp-logs-sdk-chrome-devtools`.)
+
+- `No matching version found for chrome-devtools-mcp@<version>` → the plugin was released
+  before that version reached npm, so its server can't start for anyone until it does
+  (seen with plugin 1.16.0 on 2026-12-09; npm caught up a few hours later). Tell the user,
+  and offer trying again later (a reconnect then works, with no new session) or "The
+  sdk-chrome-devtools route", which runs the latest published version.
+- Anything else → tell the user what the log says, and run the plugin's `troubleshooting`
+  skill if it's loaded.
+
+Confirm the server has the chosen settings before calling `list_pages`:
+
+- **Plugin:** the session must have the tool
+  `mcp__plugin_chrome-devtools-mcp_chrome-devtools__mock_network`. The plugin's server only
+  has it when it read the config file, so it also shows the connection setting was read.
+  Re-run the `status` check from "Check" too: it must print `CONFIG_OK` and
+  `PLUGIN_FLAGS_NONE`. If the tool is missing after a reconnect, the server isn't reading
+  the file: don't call `list_pages` (without the file, the plugin's server opens a Chrome of
+  its own). Tell the user, and offer "The sdk-chrome-devtools route" instead, or keeping their
+  current `sdk-chrome-devtools` server if they have one; the marker hasn't changed, so the
+  skill still uses it.
+- **sdk-chrome-devtools:** the server starts through
+  `~/.claude/sdk-config-coding/chrome-devtools-mcp.sh`, which picks the connection from
+  `chromeMode`. Check its flags:
+
+  ```bash
+  pgrep -fl "^npm exec chrome-devtools-mcp@latest" | grep -o -e "--autoConnect" -e "--browser-url=[^ ]*" -e "--categoryNetworkMocks" | sort -u
+  ```
+
+  Expect `--autoConnect` for default or `--browser-url=http://127.0.0.1:9222` for dedicated,
+  plus `--categoryNetworkMocks` (it turns on the `mock_network` tools the skill uses).
+  Other Claude sessions or plugins may run their own `chrome-devtools-mcp`, so both can
+  appear. If the expected flag is missing, the reconnect hasn't happened yet.
 
 ### Dedicated
 
@@ -289,7 +427,10 @@ If the expected flag is missing, the reconnect hasn't happened yet.
    ```
    Re-run the check above and confirm `DEDICATED_UP`.
 3. Call the `list_pages` MCP tool (or `navigate_page` to `about:blank`). If it returns the
-   browser's pages, the MCP ↔ profile link works.
+   browser's pages, the MCP ↔ profile link works. An empty list without an error is normal
+   on a new profile: Chrome opens it on `chrome://intro`, and chrome-devtools-mcp hides
+   `chrome://` pages (except `chrome://newtab/` and `chrome://inspect`). Open `about:blank`
+   with `new_page` and call `list_pages` again; it should list that tab.
    - If it fails, the most common cause is Chrome not running on 9222 or another Chrome
      owning the port — check `/tmp/chrome-acoustic.log` and re-run the ownership check,
      relaunch if needed, and retry once.
@@ -307,7 +448,34 @@ instance instead of attaching to the user's own.
      `chrome://inspect/#remote-debugging`, and that the MCP was reconnected after
      `chromeMode` changed. Retry once.
 
-Mark `mcp: "done"` once `list_pages` succeeds, else `"skipped"`.
+### Record the result
+
+Once `list_pages` succeeds, record which server the skill now uses. Write it straight away,
+not only in the final step: from here on the skill uses this server.
+
+```bash
+node "${CLAUDE_PLUGIN_ROOT}/skills/sdk-config-coding/scripts/devtools_mcp.mjs" set-marker version=3 mcp=done mcpServer=plugin   # or mcpServer=sdk-chrome-devtools
+```
+
+If `list_pages` doesn't succeed, leave the marker as it is and mark `mcp: "skipped"` in the
+final step only if no server was working before (`MARKER_SERVER=none`). A user moving from
+`sdk-chrome-devtools` keeps it: tell them nothing changed for the skill, and that the plugin
+is installed but unused by it.
+
+### Removing sdk-chrome-devtools
+
+Only after the plugin route passed "Verify" and the marker says `mcpServer: "plugin"`, and
+only when the `status` check printed `LEGACY_REGISTERED`. Explain that the skill no longer
+uses its own `sdk-chrome-devtools` server, and that removing it stops a second DevTools
+server starting in every Claude Code session. Ask before removing it:
+
+```bash
+"CLI" mcp remove --scope user sdk-chrome-devtools
+```
+
+It takes effect in the next session. Leave `~/.claude/sdk-config-coding/chrome-devtools-mcp.sh`
+in place: it's small, and switching back to this skill's own server needs it. If they'd
+rather keep the server, that's fine: the skill uses the one the marker names.
 
 ## Step 3 — Make Chrome launches use this profile (per-machine)
 
@@ -337,15 +505,23 @@ by the plugin — it's the dedicated profile on port 9222, not their everyday br
 Mark `launchAlias: "done"` if added or already present (`HAVE_ALIAS`), `"skipped"` if
 they declined.
 
-## Step 4 — Install & configure Tampermonkey (per-machine)
+## Step 4 — Tampermonkey (per-machine, only when needed)
 
-Tampermonkey injects each site's `sdk-config.js`. For a site that already loads an SDK
-Config from its own URL, the skill can use a network mock instead (see "Choosing how to
-inject the SDK Config" in the skill), so a user who only works on such sites can skip this
-step. Tampermonkey is still needed for sites with no deployed SDK Config, and for testing in
-tabs the MCP doesn't control. It can't be detected via CDP, but
-its install folder can be checked on disk (extension ID `dhdgffkkebhmkfjojejmpbldmpobfkfo`)
-in the profile chosen in Step 1:
+The skill tests a draft through network mocks, which need no extension. Tampermonkey is needed
+only for:
+
+- **The draft loader** (`tools/draft-loader.user.js`): a userscript installed once per Chrome
+  profile, which lets a mock load the draft into a site that has no SDK Config of its own URL.
+  The skill comes here to install Tampermonkey the first time a site needs the loader, and then
+  installs the loader itself (see "The draft loader" in the skill).
+- **A per-site Tampermonkey script**, when the user asks for one (see "Tampermonkey script (on
+  request)" in the skill). It loads the local `sdk-config.js` through a `file://` `@require`,
+  so it also needs **"Allow access to file URLs"**.
+
+Skip this step in the walkthrough, leaving the marker's `tampermonkey` as it is (or `"skipped"`
+if unset), unless the user asks for it. It can't be detected via CDP, but its install folder
+can be checked on disk (extension ID `dhdgffkkebhmkfjojejmpbldmpobfkfo`) in the profile chosen
+in Step 1:
 
 ```bash
 # Dedicated
@@ -359,27 +535,32 @@ A printed path means it's installed. The folder above `Extensions` is the Chrome
 under a folder other than `Default` may be a different Chrome profile from the one the user
 browses in — mention which folder matched and confirm with them.
 
-- **Found** → tell the user Tampermonkey is already installed in this profile. The
-  **"Allow access to file URLs"** toggle can't be checked from disk, so ask whether it's on;
-  if not, have them enable it (sub-step 3 below). Then mark `tampermonkey: "done"`.
+- **Found** → tell the user Tampermonkey is already installed in this profile, and mark
+  `tampermonkey: "done"`. The **"Allow User Scripts"** toggle (and, for a per-site script,
+  **"Allow access to file URLs"**) can't be checked from disk, so ask whether it's on, and if
+  not have them enable it (sub-step 3 below).
 - **Not found** → with Chrome running on the chosen profile (Step 2), guide the install:
   1. `navigate_page` the MCP to the Web Store listing:
      `https://chrome.google.com/webstore/detail/tampermonkey/dhdgffkkebhmkfjojejmpbldmpobfkfo`
   2. Ask the user to click **Add to Chrome** and confirm the install (this is a manual
      click in the browser — it can't be automated).
-  3. Have them open `chrome://extensions` → Tampermonkey → **Details** and enable
-     **"Allow access to file URLs"** (required so Tampermonkey can load local
-     `sdk-config.js` files via `file://` `@require`).
-  4. Confirm with the user that it's installed and the toggle is on.
+  3. Have them open `chrome://extensions` → Tampermonkey → **Details** and turn on
+     **"Allow User Scripts"**. Chrome runs no userscript without it, the draft loader
+     included, and Tampermonkey shows only a warning banner. (Chrome before 138 has no such
+     toggle: turn on **Developer mode**, top right of `chrome://extensions`, instead.)
+     For a per-site script, also turn on **"Allow access to file URLs"** on the same page
+     (required so Tampermonkey can load local `sdk-config.js` files via `file://` `@require`).
+  4. Confirm with the user that it's installed and the toggles are on.
 
-In default mode, reassure the user that the per-site userscripts only `@match` the
-customer hostnames they work on, so the rest of their browsing is unaffected.
+In default mode, reassure the user: the draft loader runs on every site but does nothing
+unless Claude turns it on in a tab, and per-site userscripts only `@match` the customer
+hostnames they work on.
 
 Mark `tampermonkey: "done"` when confirmed, else `"skipped"`.
 
-Note: the per-site Tampermonkey **userscript** (filled from
-`${CLAUDE_PLUGIN_ROOT}/skills/sdk-config-coding/tools/tampermonkey-template.js`) is generated per site by the
-skill's "Session start" steps, not here — this step only covers installing the extension.
+Note: this step only installs the extension. The skill installs the draft loader
+(`${CLAUDE_PLUGIN_ROOT}/skills/sdk-config-coding/tools/draft-loader.user.js`) and fills in a
+per-site userscript (from `tools/tampermonkey-template.js`) itself, when they're needed.
 
 ## Step 5 — ESLint (per-project, optional)
 
@@ -404,26 +585,18 @@ per-machine steps (not ESLint). Set each step to `"done"` or `"skipped"`, and
 `chromeMode` to the mode chosen in Step 1:
 
 ```bash
-STATE_FILE="$HOME/.claude/sdk-config-coding/setup-state.json"
-mkdir -p "$(dirname "$STATE_FILE")"
-cat > "$STATE_FILE" <<EOF
-{
-  "version": 2,
-  "chromeMode": "dedicated",
-  "chromeProfile": "done",
-  "mcp": "done",
-  "launchAlias": "skipped",
-  "tampermonkey": "done",
-  "completedAt": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-}
-EOF
+node "${CLAUDE_PLUGIN_ROOT}/skills/sdk-config-coding/scripts/devtools_mcp.mjs" set-marker \
+  version=3 chromeMode=dedicated chromeProfile=done mcp=done launchAlias=skipped \
+  tampermonkey=skipped completedAt="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 ```
 
-Substitute the real values based on what happened. **Always write this file, even when
-the user skips everything** — an all-`"skipped"` marker is what stops the setup offer
-from reappearing. If they skipped Step 1 too, write `"chromeMode": "dedicated"` (the
-default the MCP launcher assumes anyway). Then confirm to the user which Chrome mode is
-set, what was set up and what was skipped, and that they can re-run
+Substitute the real values based on what happened. It merges, so `mcpServer` (written in
+Step 2) is kept; don't pass it here, and never set `mcp=skipped` over a server that
+was already working. **Always write this file, even when the user skips everything** — an
+all-`"skipped"` marker is what stops the setup offer from reappearing. If they skipped
+Step 1 too, write `chromeMode=dedicated` (the default the MCP launcher assumes anyway).
+Then confirm to the user which Chrome mode is set, which DevTools server the skill uses,
+what was set up and what was skipped, and that they can re-run
 `/sdk-config-assistant:sdk-config-coding setup` any time to change it — including
 switching Chrome mode.
 
