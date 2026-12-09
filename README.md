@@ -5,7 +5,7 @@ Claude skills from Acoustic for building and testing Acoustic Connect SDK Config
 | Skill | Runs in | What it does |
 |---|---|---|
 | [`sdk-config-assistant`](skills/sdk-config-assistant/README.md) | Claude Desktop, **Cowork** tab | Inspects your live website and generates a ready-to-test **SDK Config** (your site-specific signal code that drives the Acoustic SDK), with guided validation, ready for you to host on your own CDN or in your Connect media library. |
-| [`sdk-config-coding`](skills/sdk-config-coding/README.md) | **Claude Code** (CLI, VS Code, JetBrains) | Hand-edits, debugs and tests the JavaScript in an existing loader against the live site through Tampermonkey and the Chrome DevTools MCP, and prepares it for production. |
+| [`sdk-config-coding`](skills/sdk-config-coding/README.md) | **Claude Code** (CLI, VS Code, JetBrains) | Hand-edits, debugs and tests the JavaScript in an existing SDK Config against the live site through the Chrome DevTools MCP, which loads your draft through network mocks, and prepares it for production. |
 
 The two work as a pair: `sdk-config-assistant` generates a configuration, and `sdk-config-coding` picks it up when a signal needs code written by hand. Both ship in one plugin, so a single install gives you both — each skill only activates in the host it supports.
 
@@ -45,7 +45,7 @@ claude plugin marketplace add go-acoustic/SDK-config-assistant
 claude plugin install sdk-config-assistant@SDK-config-assistant
 ```
 
-Restart Claude Code, then run the one-time browser tooling setup (dedicated Chrome profile, the `sdk-chrome-devtools` MCP, Tampermonkey):
+Restart Claude Code, then run the one-time browser tooling setup. It sets up a Chrome profile and offers to install the Chrome DevTools team's [`chrome-devtools-mcp`](https://github.com/ChromeDevTools/chrome-devtools-mcp) Claude Code plugin, which it uses to drive Chrome. Tampermonkey isn't needed to start: the skill installs it only when a site needs it, or when you ask.
 
 ```
 /sdk-config-coding setup

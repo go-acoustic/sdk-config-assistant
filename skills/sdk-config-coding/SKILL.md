@@ -1,6 +1,6 @@
 ---
 name: sdk-config-coding
-description: Claude Code only (Desktop Code tab, terminal or IDE), never Claude Cowork. Hand-edit, debug and test the JavaScript enhance functions and triggers in an existing sdk-config-coding/<hostname>/sdk-config.js, live through Tampermonkey or a network mock and the sdk-chrome-devtools MCP; continue an SDK Config handed off from SDK-config-assistant (a handoff/ folder or escalated signals); or prepare that SDK Config for production (fakeSignals, readiness). Also sets up, repairs or switches this skill's own browser tooling (dedicated or default Chrome profile, the sdk-chrome-devtools MCP, Tampermonkey) when asked or when its setup check needs it. Not for requests that start from a customer website or domain — generating, auditing, mapping or updating a signal configuration or initLogSignal(), onboarding a customer, mapping JSON, implementation or test plans — nor for installing Tampermonkey to test an SDK-config-assistant output. Those belong to SDK-config-assistant, even when initLogSignal or signal names are mentioned.
+description: Claude Code only, not Cowork. Use only when the project already has sdk-config-coding/<hostname>/ for the site named (e.g. "work on localhost" with sdk-config-coding/localhost/): hand-edit, debug and test the JavaScript enhance functions and triggers in its sdk-config.js, live in Chrome via network mocks and the Chrome DevTools MCP; continue an SDK Config handed off from SDK-config-assistant (a handoff/ folder or escalated signals); or prepare it for production (fakeSignals, readiness). Also sets up or repairs its own browser tooling (Chrome profile, DevTools MCP, Tampermonkey) when asked or when its setup check needs it. Not for a site with no such folder yet, even when asked to work on it, nor for generating, auditing, mapping or updating a signal configuration or initLogSignal(), onboarding a customer, mapping JSON, implementation or test plans, or installing Tampermonkey to test an SDK-config-assistant output. Those belong to SDK-config-assistant, even when initLogSignal or signal names are mentioned.
 argument-hint: "[setup]"
 ---
 
@@ -42,7 +42,7 @@ any site work. Output this message:
 
 **2. Session check.** Claude Desktop's Code tab can also start cloud sessions and sessions in
 a temporary git worktree. Neither works here: a cloud session can't reach the user's Chrome,
-and in a worktree the Tampermonkey `@require` path (built from `pwd`) points at a temporary
+and in a worktree the path the draft is served from (built from `pwd`) points at a temporary
 checkout that may not hold the handed-off files, which are not committed.
 
 ```bash
@@ -59,11 +59,11 @@ fi
 
 - `SESSION_LOCAL` → carry on.
 - `SESSION_CLOUD` → stop. Tell the user: "This session runs in a cloud environment, but
-  sdk-config-coding needs your own machine — Chrome, Tampermonkey and your local `sites/`
+  sdk-config-coding needs your own machine — your Chrome and your local project
   folder. Start a new Claude Code session using the **local** environment, on your project
   folder, and ask again."
 - `SESSION_WORKTREE` → stop. Tell the user: "This session is in a temporary git worktree
-  (`.claude/worktrees/…`). The Tampermonkey script would load the loader from that temporary
+  (`.claude/worktrees/…`). The draft would be served from that temporary
   copy, and handed-off files that aren't committed won't be in it. Start a new session on the
   project folder itself with the worktree option off, and ask again."
 - `SESSION_LINKED_WORKTREE` → ask once: "This folder is a git worktree. If it's one you set
@@ -76,8 +76,9 @@ fi
 Arguments: `$ARGUMENTS`
 
 If the arguments are `setup`, or the user asks to set up, repair or re-check this skill's
-browser tooling (Chrome profile, the `sdk-chrome-devtools` MCP, launch alias, Tampermonkey)
-or to switch between the dedicated and default Chrome profile, read
+browser tooling (Chrome profile, the Chrome DevTools MCP connection, launch alias,
+Tampermonkey), to move from the `sdk-chrome-devtools` server to the `chrome-devtools-mcp`
+plugin, or to switch between the dedicated and default Chrome profile, read
 `${CLAUDE_PLUGIN_ROOT}/skills/sdk-config-coding/references/setup.md` and follow it. No
 loader or `sdk-config-coding/` folder is needed for this. Don't start site work afterwards unless the
 user asks.
@@ -114,13 +115,46 @@ greet every user of that plugin. The per-machine marker and the MCP launcher liv
 `~/.claude/sdk-config-coding/`:
 
 ```bash
-D="$HOME/.claude/sdk-config-coding"; SRC="${CLAUDE_PLUGIN_ROOT}/skills/sdk-config-coding/bin/chrome-devtools-mcp.sh"
-if [ -f "$D/setup-state.json" ]; then echo SETUP_DONE
+D="$HOME/.claude/sdk-config-coding"; F="$D/setup-state.json"; SRC="${CLAUDE_PLUGIN_ROOT}/skills/sdk-config-coding/bin/chrome-devtools-mcp.sh"
+if [ -f "$F" ]; then echo SETUP_DONE
+  if grep -q '"mcpServer"[[:space:]]*:[[:space:]]*"plugin"' "$F"; then echo MCP_SERVER=plugin
+  elif grep -q '"mcpServer"[[:space:]]*:[[:space:]]*"sdk-chrome-devtools"' "$F"; then echo MCP_SERVER=sdk-chrome-devtools
+  elif grep -q '"mcp"[[:space:]]*:[[:space:]]*"done"' "$F"; then echo MCP_SERVER=sdk-chrome-devtools
+    grep -q '"pluginOffer"[[:space:]]*:[[:space:]]*"declined"' "$F" || echo MCP_MOVE_OFFER
+  else echo MCP_SERVER=none; fi
 else echo SETUP_NEEDED; fi
 [ -f "$D/chrome-devtools-mcp.sh" ] && [ -f "$SRC" ] && ! cmp -s "$SRC" "$D/chrome-devtools-mcp.sh" && cp "$SRC" "$D/chrome-devtools-mcp.sh" && chmod +x "$D/chrome-devtools-mcp.sh" && echo LAUNCHER_REFRESHED || true
 ```
 
-- `SETUP_DONE` → proceed.
+The lines this check prints (`SETUP_DONE`, `MCP_MOVE_OFFER` and the rest) are for you. Don't
+quote or name them to the user, and don't introduce a question by saying which line led to
+it: ask the question itself.
+
+- `SETUP_DONE` → proceed. `MCP_SERVER=` names the DevTools server this skill uses on this
+  machine for the rest of the session — see "Which DevTools server" under "Browser tooling".
+- `MCP_MOVE_OFFER` (with `MCP_SERVER=sdk-chrome-devtools`, only for markers that predate
+  `mcpServer`) → this machine was set up with
+  this skill's own `sdk-chrome-devtools` server, before the skill moved to the Chrome
+  DevTools team's `chrome-devtools-mcp` plugin. Their setup still works and nothing has
+  changed it. Once, before the site work, tell the user that, and ask. Ask it on its own,
+  as a question with the three answers below as choices (the AskUserQuestion tool where
+  available), before the status summary and before any question about the site. Never
+  fold it into a list of other questions: an answer to those would leave it unanswered.
+  If the user's reply doesn't answer it, treat that as **Not now** and don't ask again
+  this session. The question:
+  "sdk-config-coding now recommends the `chrome-devtools-mcp` plugin in place of its own
+  `sdk-chrome-devtools` server: one DevTools server instead of two if you have the plugin,
+  plus its DevTools skills. Your current setup keeps working. Moving takes a few minutes and
+  a new session. Move now?" Offer three answers:
+  - **Move now** → read `${CLAUDE_PLUGIN_ROOT}/skills/sdk-config-coding/references/setup.md`
+    and follow its Step 2 only, then return here. The skill keeps using
+    `sdk-chrome-devtools` until that step records the plugin in the marker.
+  - **Not now** → carry on with `sdk-chrome-devtools`; the offer comes back next session.
+  - **Keep sdk-chrome-devtools** → record it, carry on, and tell them
+    `/sdk-config-assistant:sdk-config-coding setup` can still move them later:
+    ```bash
+    node "${CLAUDE_PLUGIN_ROOT}/skills/sdk-config-coding/scripts/devtools_mcp.mjs" set-marker pluginOffer=declined
+    ```
 - `SETUP_NEEDED` → offer the one-time walkthrough. If the user accepts, read
   `${CLAUDE_PLUGIN_ROOT}/skills/sdk-config-coding/references/setup.md` and follow it
   before continuing. If they decline, write an all-skipped marker so you don't ask again
@@ -128,7 +162,7 @@ else echo SETUP_NEEDED; fi
   runs it later:
   ```bash
   D="$HOME/.claude/sdk-config-coding"; mkdir -p "$D"
-  printf '{\n  "version": 2,\n  "chromeMode": "dedicated",\n  "chromeProfile": "skipped",\n  "mcp": "skipped",\n  "launchAlias": "skipped",\n  "tampermonkey": "skipped",\n  "completedAt": "%s"\n}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$D/setup-state.json"
+  printf '{\n  "version": 3,\n  "chromeMode": "dedicated",\n  "chromeProfile": "skipped",\n  "mcp": "skipped",\n  "launchAlias": "skipped",\n  "tampermonkey": "skipped",\n  "completedAt": "%s"\n}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$D/setup-state.json"
   ```
 - `LAUNCHER_REFRESHED` (can appear with either of the above) → the plugin updated the MCP
   launcher and the copy in `~/.claude/sdk-config-coding/` was refreshed. It takes effect
@@ -152,8 +186,8 @@ python3 "${CLAUDE_PLUGIN_ROOT}/skills/sdk-config-coding/scripts/migrate_layout.p
   ask: "Move these to the new folder layout? Nothing is deleted or overwritten." On yes, run
   the same command without `--dry-run` and report any `left` entries (each old folder that
   still holds something gets a `MIGRATED.txt` saying why). A Tampermonkey script installed
-  for a moved site still `@require`s the old file path, so regenerate it from the template
-  (step 2 of "Session start") the next time that site is tested. On no, work in the old location
+  for a moved site still `@require`s the old file path, so if the user still uses it,
+  regenerate it from the template (see "Tampermonkey script (on request)"). On no, work in the old location
   for this session — read `sdk-config-coding/<hostname>/` wherever this skill says
   `sdk-config-coding/<hostname>/` — and mention that new handoffs from `sdk-config-assistant`
   arrive in `sdk-config-coding/`.
@@ -168,7 +202,7 @@ When the user says "let's work on" or "let's continue" a site, or asks to start/
    - ⬜ not yet started (empty `enhance` or no triggers)
 
    Omit the `audience` utility signal (see "Signal names in handed-off SDK Configs"). For a handed-off site, list the handed-over signals first (those `notes.md` records as escalated or blocked at handoff, including signals from `blockers[]` that were never built), marked 🔺 handed over, with their reason codes or blocker summary — these are usually why the site was handed off. A handed-over signal whose `enhance` and triggers are now filled in is ✅ like any other.
-3. **Ask about SDK Config injection** — if `notes.md` records a deployed SDK Config URL, or the user says the site already loads one, offer a network mock first (see "Choosing how to inject the SDK Config"). Otherwise, for an ongoing implementation, ask: "Does the Tampermonkey script need to be set up, or is it already installed?" For a new site, offer to walk through setup. Then follow the session start steps below.
+3. **Don't ask how the draft will be injected.** That's settled without a question when a signal first needs testing in the browser (see "Session start"): a network mock by default, reusing the method `notes.md` records from earlier sessions. Don't ask about Tampermonkey or offer to write a userscript. If the user brings it up, or says they'll test in their own tabs or between sessions, see "Choosing how to inject the SDK Config".
 4. All edits target `sdk-config-coding/<hostname>/sdk-config.js`, within `initLogSignal` only.
 5. If the project already has ESLint set up (an `eslint.config.mjs` exists at the project root — see "Linting" below), lint after every edit: `npx eslint sdk-config-coding/<hostname>/sdk-config.js --fix`. If it doesn't, skip linting — don't mention it unless the user asks.
 
@@ -241,30 +275,48 @@ The generator also injects an **`audience` utility signal** into `cfg.signals` w
 1. Check whether `sdk-config-coding/<hostname>/` already exists.
    - **If it does** — read `sdk-config.js` and `notes.md` and proceed directly to signal implementation. If it has a `handoff/` folder but no `notes.md`, run "First open of a handed-off site" first.
    - **If it does not** — create the directory and a stub `notes.md`, then ask the user to copy their configured `sdk-config.js` into it before continuing. The user is responsible for providing the loader with the correct `appKey`, endpoint URL, and any other SDK Config settings — do not ask for or look up these values.
-2. Once the loader is present, read it to confirm `initLogSignal` exists and to identify the SDK version the SDK Config loads (for the Tampermonkey script).
+2. Once the loader is present, read it to confirm `initLogSignal` exists and to note which SDK URL its `initSDK()` loads.
 3. Begin implementing signals per the workflow below.
 
 ## Browser tooling
 
 ### Chrome mode
 
-One-time setup (Chrome profile, MCP registration, Tampermonkey install) is in
+One-time setup (Chrome profile, MCP connection, and Tampermonkey when a site needs it) is in
 `references/setup.md` — see "Setup mode" above. This section is what every session needs.
 
+**Which DevTools server.** The skill drives Chrome through Chrome DevTools MCP, from one of
+two servers. Step 0's `MCP_SERVER=` says which one this machine uses (it reads `mcpServer`
+in the per-machine marker, `~/.claude/sdk-config-coding/setup-state.json`):
+
+- `plugin` → the server of the Chrome DevTools team's `chrome-devtools-mcp` plugin
+  (`plugin:chrome-devtools-mcp:chrome-devtools`): tools named
+  `mcp__plugin_chrome-devtools-mcp_chrome-devtools__*`. It connects through
+  chrome-devtools-mcp's config file (`~/.config/cd4a/config.json`), which setup writes.
+- `sdk-chrome-devtools` → this skill's own user-scoped server, from earlier setups: tools
+  named `mcp__sdk-chrome-devtools__*`. It starts through
+  `~/.claude/sdk-config-coding/chrome-devtools-mcp.sh` (a copy of
+  `${CLAUDE_PLUGIN_ROOT}/skills/sdk-config-coding/bin/chrome-devtools-mcp.sh`), which reads
+  `chromeMode` and connects accordingly.
+- `none` → the MCP step was skipped. When browser work is needed, offer
+  `/sdk-config-assistant:sdk-config-coding setup`.
+
+**Use only that server's tools, even when the session has both** — the other one may drive a
+different Chrome (the plugin's server opens a Chrome of its own until setup configures it).
+Tool names in this file (`list_pages`, `mock_network`, …) are the same on both servers. If
+the named server's tools are missing from the session, say so and offer setup; don't fall
+back to the other server.
+
 The skill drives Chrome in one of two modes, chosen during setup and recorded as
-`chromeMode` in the per-machine marker (`~/.claude/sdk-config-coding/setup-state.json`).
-The MCP is the user-scoped server `sdk-chrome-devtools`, which setup registers. It starts
-through `~/.claude/sdk-config-coding/chrome-devtools-mcp.sh` (a copy of
-`${CLAUDE_PLUGIN_ROOT}/skills/sdk-config-coding/bin/chrome-devtools-mcp.sh`), which reads
-`chromeMode` and connects accordingly. A marker with no `chromeMode` (earlier versions) means
-`dedicated`. Read it with:
+`chromeMode` in the marker. Both servers follow it. A marker with no `chromeMode` (earlier
+versions) means `dedicated`. Read it with:
 
 ```bash
 F="$HOME/.claude/sdk-config-coding/setup-state.json"; grep -q '"chromeMode"[[:space:]]*:[[:space:]]*"default"' "$F" 2>/dev/null && echo default || echo dedicated
 ```
 
 **Dedicated profile (`dedicated`).** A separate Chrome on `~/.chrome-acoustic-profile`; the
-MCP connects via `--browser-url=http://127.0.0.1:9222`. Launch it with:
+MCP connects to `http://127.0.0.1:9222`. Launch it with:
 
 ```bash
 /Applications/Google\ Chrome.app/Contents/MacOS/Google\ Chrome \
@@ -310,60 +362,116 @@ allow the debugging connection — the user accepts it.
 
 ### Session start
 
-When setting up injection (either for a new site, or when the user confirms it needs to be done):
+Set up injection the first time a signal needs testing in the browser in a session, not at the start of the session, and without asking the user which method to use:
 
 1. **Make sure the MCP can reach Chrome** — read `chromeMode` (command above).
    - `dedicated`: run the port ownership check (above). `PORT_FREE` → launch Chrome on the dedicated profile (command above) — safe even if the user's regular Chrome is already running, since it's a separate process on a separate profile. `DEDICATED_UP` → carry on. Anything else → resolve it as the check describes before using the MCP, or it will drive the wrong browser.
    - `default`: call `list_pages`. If it fails, ask the user to open Chrome (and accept Chrome's prompt to allow the debugging connection), and check remote debugging is still enabled at `chrome://inspect/#remote-debugging`. Do not launch Chrome yourself.
 
-2. **Inject the SDK Config** — pick the method (see "Choosing how to inject the SDK Config" below).
-   - **Tampermonkey:** fill in `${CLAUDE_PLUGIN_ROOT}/skills/sdk-config-coding/tools/tampermonkey-template.js` for the site (hostname, match pattern, and the `@require` path — replace `ABSOLUTE_PROJECT_PATH` with the real absolute path of the current project, obtained by running `pwd`, never guessed) and show it to the user. For a new site, ask them to paste it into Tampermonkey (Dashboard → + icon). For an ongoing site, the script is already installed — skip this step unless the user says otherwise.
-   - **Network mock:** follow "Network mocks" below. It is set on the MCP's tab, so it is needed again in every new session or after an MCP reconnect.
+2. **Inject the SDK Config** into the MCP's tab:
+   - If `notes.md` has a "## Testing" section, use the method and URL it records.
+   - Otherwise check whether the site loads an SDK Config from its own URL (step 1 of "Serving the draft in place of the deployed SDK Config"). If it does, use a **replace mock** ("Network mocks" below). If it has none, or only inline or inside a tag-manager container, use the **draft loader** ("The draft loader" below).
+   - Tell the user in one line what is in use, for example: "Testing in this tab through a network mock that serves your local sdk-config.js in place of <URL>. Say if you'd rather use a Tampermonkey script." Record it in `notes.md` (see "Recording the method"). For a site worked on before (it has a `notes.md` but no "## Testing" section), a Tampermonkey script from that time may still be installed, so add: "If you have a Tampermonkey script for this site, switch it off in the Tampermonkey dashboard, or tell me and I'll keep using it instead."
+   - Mocks belong to the MCP's tab and are held by the MCP server, so set them again in every new session or after an MCP reconnect, without asking.
+   - Use a per-site Tampermonkey script only when the user asks, or when neither mock can work (see "Choosing how to inject the SDK Config").
 
-3. **Navigate to the site** and verify via `list_console_messages` that the SDK initialises (Type 2 LOAD message present, no errors). With a network mock, also confirm the mock was hit (step 5 of "Network mocks"). Confirm to the user that injection is working before proceeding.
+3. **Navigate to the site** and verify via `list_console_messages` that the SDK initialises (Type 2 LOAD message present, no errors). With either mock, also confirm the mock was hit (step 5 of "Serving the draft in place of the deployed SDK Config"). Confirm to the user that injection is working before proceeding.
 
-**Blocking an existing deployment:** Some sites already have their own SDK Config and the Acoustic Connect SDK deployed. A network mock replaces the site's SDK Config, so this only matters with Tampermonkey. The injected SDK Config's `initSDK()` has a `window.TLT` guard that skips the CDN fetch if the SDK is already present — so injection will still work. To test against a fully clean instance, block the site's own SDK Config URL on the MCP's tab (see "Blocking requests" below) and reload. In tabs the MCP doesn't control, the user can do the same in Chrome DevTools (Network panel → right-click request → Block request URL).
+**Blocking an existing deployment:** Some sites already have their own SDK Config and the Acoustic Connect SDK deployed. A replace mock swaps the site's SDK Config for the draft, so this only matters when the draft loads alongside it: with the draft loader (when the site's SDK Config is inline or inside a tag-manager container) or a Tampermonkey script. The injected SDK Config's `initSDK()` has a `window.TLT` guard that skips the CDN fetch if the SDK is already present — so injection will still work. To test against a fully clean instance, block the site's own SDK Config URL on the MCP's tab (see "Blocking requests" below) and reload. In tabs the MCP doesn't control, the user can do the same in Chrome DevTools (Network panel → right-click request → Block request URL).
 
 ### Choosing how to inject the SDK Config
 
-| | Tampermonkey | Network mock |
-|---|---|---|
-| Works when | Always, including sites with no SDK Config yet | The site already loads an SDK Config from its own URL |
-| Which tabs | Every tab in the Chrome profile that matches `@match`, including tabs the user opens | Only the tab the MCP set it on. The user can click through in that tab too, but tabs opened from it are not covered |
-| How long | Until the userscript is disabled | Until `remove_network_mock`, an MCP reconnect or the end of the session |
-| Site's own SDK Config | Still loads, alongside the draft | Replaced: the draft loads at the same point in the page load, from the same URL |
-| Setup | Tampermonkey installed, "Allow access to file URLs" on, a userscript per site | None beyond the MCP |
+| | Replace mock (default) | Draft loader (default) | Per-site Tampermonkey script |
+|---|---|---|---|
+| Use when | The site loads an SDK Config from its own URL | The site has no SDK Config, or only inline or inside a tag-manager container | The user asks for it; the user will test in their own tabs or between sessions; a service worker or a strict Content Security Policy defeats the mocks; the mock tools are missing |
+| How | A mock serves the local `sdk-config.js` in place of the deployed file | A one-time userscript adds `/__acoustic-draft/sdk-config.js` to pages in tabs where Claude turned it on, and a mock serves the local `sdk-config.js` there | A userscript per site that `@require`s the local `sdk-config.js` |
+| Which tabs | Only the MCP's tab, including pages reached by clicking in it. Tabs opened from it are not covered | Same as the replace mock | Every tab matching `@match`, including tabs the user opens |
+| How long | Until `remove_network_mock`, an MCP reconnect or the end of the session | Same as the replace mock. The loader's flag ends when the tab closes | Until the userscript is turned off |
+| When the draft loads | Where the site's own SDK Config loads | Requested before the page's own scripts, but run when it arrives, like an async tag: on a fast page, after the page has loaded. The SDK initialises at `DOMContentLoaded`, or straight away if that has passed | After the page is parsed |
+| Site's own SDK Config | Replaced | Still loads, alongside the draft (see "Blocking an existing deployment") | Still loads, alongside the draft |
+| User setup | None | Tampermonkey and the loader, once per Chrome profile, the first time a site needs it | Tampermonkey with "Allow access to file URLs" on, and a userscript per site |
 
-Offer a network mock when the site already has a deployed SDK Config and the testing happens in the MCP's tab: it is quicker to set up, needs no extension (useful in `default` Chrome mode, where Tampermonkey would sit in the user's personal profile), and tests the draft exactly where it will be deployed. Use Tampermonkey when the site has no deployed SDK Config, when the SDK Config is inline in the page or inside a tag-manager container rather than at its own URL, or when the user will test journeys themselves in their own tabs over several sessions.
+Use one method per site at a time: with two, the draft would load twice in the same tab and signals could fire twice. When switching to a mock on a site that had a Tampermonkey script, ask the user to switch that script off in the Tampermonkey dashboard.
 
-Don't use both on the same site at once: in the mocked tab, the draft would load twice and signals could fire twice. Ask the user to switch the site's userscript off in the Tampermonkey dashboard while a mock is in use.
+**A host where only some pages load the SDK Config.** The loader's flag covers every page of the host in that tab, so on a page that loads the deployed SDK Config, a replace mock and the loader would both serve the draft. Never have both on one host in a tab:
+
+- **The pages being tested all load it, or none do** → use the matching method, and switch when the test moves to the other kind of page. Loader to replace mock: `evaluate_script` with `() => sessionStorage.removeItem("acousticDraft")`, `remove_network_mock` for the `/__acoustic-draft/` route, then set the replace mock. Replace mock to loader: `remove_network_mock` for the deployed URL, then set up the loader.
+- **One test crosses both kinds** (for example, a journey from pages without an SDK Config into pages with one) → use the loader for every page, and stop the deployed file with `mock_network` `abort: true` on its route, so only the loader's copy runs. The blocked file shows as `Failed to load resource: net::ERR_FAILED` in the console; that's expected. Record it as `Injection: draft loader, deployed SDK Config blocked`, with the deployed URL.
+
+**Recording the method.** Keep a "## Testing" section in `notes.md`, so later sessions set injection up again without looking:
+
+```markdown
+## Testing
+Injection: replace mock | draft loader | draft loader, deployed SDK Config blocked | Tampermonkey script
+Deployed SDK Config URL: <URL, for a replace mock or a blocked file>
+Draft loader hosts: <each host the flag was set on, for the draft loader>
+```
 
 ### Network mocks
 
-The `sdk-chrome-devtools` MCP has two tools for this: `mock_network` and `remove_network_mock`. They exist only when the MCP starts with `--categoryNetworkMocks`, which the launcher passes. If they are missing, the MCP is running from an older launcher: Step 0 has already refreshed the copy in `~/.claude/sdk-config-coding/`, so ask the user to reconnect the MCP (`/mcp` → `sdk-chrome-devtools` → reconnect) or start a new session. Until then, use Tampermonkey.
+The DevTools server has two tools for this: `mock_network` and `remove_network_mock`. They exist only when network mocks are turned on: setup's config file does that for the plugin's server, and the launcher's `--categoryNetworkMocks` flag for `sdk-chrome-devtools`. If they are missing:
+
+- `plugin` → the server didn't read the config file. Ask the user to reconnect it (`/mcp` → `plugin:chrome-devtools-mcp:chrome-devtools` → reconnect) or start a new session; if they're still missing, offer `/sdk-config-assistant:sdk-config-coding setup`, which re-checks the file.
+- `sdk-chrome-devtools` → the MCP is running from an older launcher: Step 0 has already refreshed the copy in `~/.claude/sdk-config-coding/`, so ask the user to reconnect the MCP (`/mcp` → `sdk-chrome-devtools` → reconnect) or start a new session.
+
+Until then, the mocks can't be used: offer a per-site Tampermonkey script (see "Tampermonkey script (on request)").
 
 Mocks belong to one tab (`pageId`, from `list_pages`), stay in place across navigations and reloads, and must be set before the page loads. They are held by the MCP server, so a reconnect or a new session clears them. While a tab has any mock, its HTTP cache is off and every request is intercepted. Service workers can bypass mocks.
 
 **Serving the draft in place of the deployed SDK Config:**
 
-1. **Find the deployed SDK Config URL.** If `notes.md` records it, use that. Otherwise load a site page and call `list_network_requests` with `resourceTypes: ["script"]`. The SDK Config is the script that calls `initLogSignal` or configures `TLT`. Older Tealeaf deployments often bundle the SDK and the SDK Config in one file (for example `tealeaf.<site>.min.js`). To check a candidate, save its body with `get_network_request` (`reqid`, and `responseFilePath` set to a temporary file, since minified files are large) and search the file for `initLogSignal` or `TLT`. If it's still unclear, ask the user. If the SDK Config has no URL of its own (inline, or inside a tag-manager container), a mock can't replace it: use Tampermonkey.
-2. **Record it** in `notes.md` under "Deployed SDK Config URL", so later sessions can skip step 1.
+1. **Find the deployed SDK Config URL.** If `notes.md` records it, use that. Otherwise load a site page and call `list_network_requests` with `resourceTypes: ["script"]`. The SDK Config is the script that calls `initLogSignal` or configures `TLT`. Older Tealeaf deployments often bundle the SDK and the SDK Config in one file (for example `tealeaf.<site>.min.js`). To check a candidate, save its body with `get_network_request` (`reqid`, and `responseFilePath` set to a temporary file, since minified files are large) and search the file for `initLogSignal` or `TLT`. If it's still unclear, ask the user. If the site has no SDK Config, or it has no URL of its own (inline, or inside a tag-manager container), there is nothing to replace: use "The draft loader" below.
+2. **Record it** in `notes.md` (see "Recording the method"), so later sessions can skip step 1.
 3. **Set the mock** with `mock_network`: `pageId` from `list_pages`, `route` the URL without its query string (a route with no query matches any query), `resourceType: "script"`, and `body` the absolute path of `sdk-config-coding/<folder>/sdk-config.js`, built from `pwd`, never guessed. Use `*` in the route only for a part that really changes, such as a version number in the path.
 4. **Reload** with `navigate_page`.
-5. **Check the mock was hit.** Call `mock_network` with only `pageId`: it lists the tab's mocks with hit counts and replacement errors. A hit count of 0 means the route didn't match: compare it with the URL in `list_network_requests`. If the site has a service worker, it may be serving the file itself; tell the user, and use Tampermonkey if it can't be worked around. Then check the console as in "Session start" step 3.
+5. **Check the mock was hit.** Call `mock_network` with only `pageId`: it lists the tab's mocks with hit counts and replacement errors. A hit count of 0 means the route didn't match: compare it with the URL in `list_network_requests`. If the site has a service worker, it may be serving the file itself; tell the user, and offer a Tampermonkey script if it can't be worked around. Then check the console as in "Session start" step 3.
 
 `body` is re-read on every request, so after editing `sdk-config.js`, just reload; the mock doesn't need setting again. If the deployed file also held the SDK, the draft still works, because its `initSDK()` loads the SDK from the Acoustic CDN when `window.TLT` isn't there.
 
 **Blocking requests:** `mock_network` with `route`, `pageId` and `abort: true` blocks matching requests on that tab. Use it to:
 
-- Block the site's own SDK Config while testing through Tampermonkey (see "Blocking an existing deployment" above). Block the site's own SDK URL too only if it differs from the SDK URL the draft's `initSDK()` loads, or the draft can't load the SDK either.
+- Block the site's own SDK Config while testing through the draft loader or a Tampermonkey script (see "Blocking an existing deployment" above). Block the site's own SDK URL too only if it differs from the SDK URL the draft's `initSDK()` loads, or the draft can't load the SDK either.
 - Keep test traffic out of the customer's Connect subscription, when the draft posts to their production collector and the user doesn't want test sessions there. Ask the user before doing this. Take the collector URL from `configureSDK()` (read it, don't change it), use a route such as `https://<collector host>/*`, and leave out `resourceType` so every request type is blocked. Signal payloads and web events are still logged to the console, which is what signal testing reads. Every post fails, though: on the first run, check `list_console_messages` for SDK errors about failed posts and tell the user what you see.
 
 **Clean up** with `remove_network_mock` and `pageId` when testing ends or before moving to another site, and tell the user which mocks were removed. Mocks are also cleared when the MCP disconnects, so there is nothing to undo after a session ends.
 
+### The draft loader
+
+For a site with no SDK Config of its own URL. `${CLAUDE_PLUGIN_ROOT}/skills/sdk-config-coding/tools/draft-loader.user.js` is a Tampermonkey userscript, installed once per Chrome profile and used for every such site. It does nothing until a tab's `sessionStorage` has `acousticDraft` set to `1`. Then, on every page of that host in that tab, it adds a `<script>` for `/__acoustic-draft/sdk-config.js` on the site's own domain, so a strict `script-src 'self'` policy still allows it. A mock answers that request with the local draft, so the site's server never sees it.
+
+1. **Set the mock** with `mock_network`: `pageId` from `list_pages`, `route` `<scheme>://<host>/__acoustic-draft/sdk-config.js` (for example `https://www.acmeretail.com/__acoustic-draft/sdk-config.js`), `resourceType: "script"`, and `body` the absolute path of `sdk-config-coding/<folder>/sdk-config.js`, built from `pwd`, never guessed. For a journey across several hosts of the same site, set one mock per host.
+2. **Turn the loader on** for the tab: navigate to a page on the host, run `evaluate_script` with `() => sessionStorage.setItem("acousticDraft", "1")`, then reload with `navigate_page`. The flag is per tab and per host. When the journey moves to another host (for example from `www.` to `checkout.`), set it there too and reload.
+3. **Check it worked**, as in step 5 of "Serving the draft in place of the deployed SDK Config": the mock's hit count is above 0 and the console shows the SDK initialising.
+   - **0 hits, and `list_network_requests` shows no request for `/__acoustic-draft/sdk-config.js`** → the loader isn't running in this profile: it isn't installed (below), or Tampermonkey's **"Allow User Scripts"** toggle is off (setup Step 4).
+   - **0 hits, but the request is there** → the route doesn't match the requested URL (compare them), or a service worker answered it.
+   - **A Content Security Policy error in the console** about the script → the site's policy blocks it. Tell the user, and offer a Tampermonkey script.
+4. **Record it** in `notes.md` (see "Recording the method"), with each host the flag was set on.
+
+**Installing the loader (once per Chrome profile).** Ask first, and say it's a one-time step. In `default` Chrome mode, also say that the loader runs on every site in their everyday Chrome but does nothing unless Claude turns it on in a tab.
+- If Tampermonkey itself isn't installed (setup Step 4 in `references/setup.md` checks this on disk), follow that step to install it, including the **"Allow User Scripts"** toggle, without which no userscript runs. "Allow access to file URLs" isn't needed for the loader.
+- Check whether the loader is already installed, by searching Tampermonkey's storage on disk for its name (dedicated profile shown; in `default` mode use the Chrome profile folder setup Step 4 found):
+
+  ```bash
+  grep -l -a "Acoustic SDK Config draft loader" "$HOME/.chrome-acoustic-profile/Default/Local Extension Settings/dhdgffkkebhmkfjojejmpbldmpobfkfo/"* 2>/dev/null && echo LOADER_FOUND || echo LOADER_NOT_FOUND
+  ```
+
+  `LOADER_FOUND` with 0 hits means it's installed but not running: ask the user to check it's enabled in the Tampermonkey dashboard and that **"Allow User Scripts"** is on. `LOADER_NOT_FOUND` usually means it isn't installed, but Chrome compresses parts of that storage, so if the user says it is installed, believe them and check the same two things.
+- To install it, ask the user to open the Tampermonkey dashboard, click **+**, replace the contents with the contents of `draft-loader.user.js` (show it to them), and save with **File → Save**.
+- Reload the tab and check again (step 3).
+
+If the user doesn't want the loader, `navigate_page` with `initScript` set to the body of `draft-loader.user.js` (everything after the `==/UserScript==` block) loads the draft for that one navigation only. A click through to another page loses it, so tell the user. It suits a single page or a single-page app.
+
+**Clean up** with `remove_network_mock`, and `evaluate_script` with `() => sessionStorage.removeItem("acousticDraft")` on each host in the tab. Closing the tab clears the flag too.
+
+### Tampermonkey script (on request)
+
+Use a per-site userscript only when the user asks for one, or when neither mock can work (see "Choosing how to inject the SDK Config"). It is also the only method that works in tabs the MCP doesn't control and between sessions.
+
+Fill in `${CLAUDE_PLUGIN_ROOT}/skills/sdk-config-coding/tools/tampermonkey-template.js` for the site (hostname, match pattern, and the `@require` path — replace `ABSOLUTE_PROJECT_PATH` with the real absolute path of the current project, obtained by running `pwd`, never guessed) and show it to the user. Ask them to paste it into Tampermonkey (Dashboard → + icon). It needs Tampermonkey installed with "Allow access to file URLs" turned on (setup Step 4 in `references/setup.md`). Once installed it stays: in later sessions, record "Injection: Tampermonkey script" in `notes.md` and don't set it up again unless the user says otherwise.
+
 ### Chrome MCP (for inspection and signal verification)
 
-The Chrome MCP (`sdk-chrome-devtools`, registered by setup) controls the Chrome instance for the configured `chromeMode` — the dedicated profile or the user's default one — directly via CDP. Use it for all inspection and verification work. Injection is covered in "Session start" above (Tampermonkey or a network mock).
+The Chrome MCP (the server named in "Which DevTools server" above) controls the Chrome instance for the configured `chromeMode` — the dedicated profile or the user's default one — directly via CDP. Use it for all inspection and verification work. Injection is covered in "Session start" above (network mocks by default, Tampermonkey on request).
 
 Key capabilities:
 - **Navigate** — `navigate_page` to load a URL in the open browser tab
@@ -385,10 +493,11 @@ If the user does want it, walk them through:
 ```bash
 cp "${CLAUDE_PLUGIN_ROOT}/skills/sdk-config-coding/templates/package.json" .
 cp "${CLAUDE_PLUGIN_ROOT}/skills/sdk-config-coding/templates/eslint.config.mjs" .
+cp "${CLAUDE_PLUGIN_ROOT}/skills/sdk-config-coding/templates/eslint-airbnb-base.mjs" .
 npm install
 ```
 
-The pinned `eslint`/`eslint-config-airbnb-base` versions have a known peer-dependency conflict — if `npm install` fails with `ERESOLVE`, retry with `npm install --legacy-peer-deps` and tell the user why. Verify with `npx eslint --version`.
+`eslint-airbnb-base.mjs` is a frozen copy of the airbnb-base rules (without its `import/*` rules), used because `eslint-config-airbnb-base` and `eslint-plugin-import` don't support ESLint 10. Formatting rules (`indent`, `quotes` and so on) come from ESLint Stylistic (`@stylistic/eslint-plugin`), which took them over from ESLint core. Verify with `npx eslint --version`.
 
 Once set up, ESLint uses airbnb-base style with project-specific overrides (4-space indent, double quotes, no max-len). `TLT`, `dataLayer`, and other SDK globals are pre-declared. Use `let`/`const` in `enhance` functions — not `var`. From then on, lint after every edit per "Working on a site" step 5 above:
 
