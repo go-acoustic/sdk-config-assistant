@@ -822,9 +822,9 @@ If a `purchase` event exists, switch `order` to `triggerType: "dataLayer"` with 
 
 ---
 
-## Identification — sign-in and registration only
+## loggedIn — sign-in and registration only
 
-The identification signal captures the user's email at the authentication boundary (sign-in or account registration). It does **not** fire on newsletter/marketing signup forms.
+The loggedIn signal (profile key `identification`) captures the user's email at the authentication boundary (sign-in or account registration). It does **not** fire on newsletter/marketing signup forms.
 
 **Trigger:** `event.type: "change"` on the email input field — fires when the user enters or changes their email address. Email is read directly from `help.webEvent.target.currState.value` in the enhance function.
 
@@ -844,7 +844,7 @@ Before running the capture procedure, confirm:
 
 ### Auto-capture procedure — email field fill (works with or without test credentials)
 
-The identification signal trigger is a `change`/`valueChange` Type 4 event on the email input field. This fires when the user types their email and leaves the field. The skill replicates this by programmatically filling the field with a dummy email and dispatching a `change` event — no form submission, no account creation, no redirect.
+The loggedIn signal trigger is a `change`/`valueChange` Type 4 event on the email input field. This fires when the user types their email and leaves the field. The skill replicates this by programmatically filling the field with a dummy email and dispatching a `change` event — no form submission, no account creation, no redirect.
 
 **If test credentials are available:** use the real test account email (e.g. `test@example.com`).
 **If no credentials available:** generate a disposable dummy email automatically — `aco-test-<timestamp>@mailinator.com`. This is sufficient to configure the signal; the field is never actually submitted.
@@ -958,7 +958,7 @@ Use only when: no sign-in page is accessible, and the site requires registration
 
 ---
 
-### triggers for identification (email field change)
+### triggers for loggedIn (email field change)
 
 Configure using the `target.name` or `target.tlType` confirmed from the captured Type 4:
 
@@ -1002,7 +1002,7 @@ Configure using the `target.name` or `target.tlType` confirmed from the captured
 Email is read directly from `help.webEvent.target.currState.value` — no DOM scanning needed. Includes URL guard (auth pages only) and deduplication (won't re-fire if email already stored in sessionStorage):
 
 ```js
-// In identification enhance function:
+// In the loggedIn enhance function:
 
 // 1. Read email from the Type 4 valueChange event
 const rawEmail = (help.webEvent?.target?.currState?.value || '').trim();
@@ -1031,7 +1031,7 @@ return signal;
 
 ---
 
-### Forms and pages to EXCLUDE from identification
+### Forms and pages to EXCLUDE from loggedIn
 
 The URL guard in enhance handles most of these automatically. Explicitly exclude:
 
@@ -1042,4 +1042,4 @@ The URL guard in enhance handles most of these automatically. Explicitly exclude
 - Search forms
 - Profile update / account settings pages (email change, not authentication)
 
-Identification fires only when the user enters their email on a genuine sign-in or registration page.
+loggedIn fires only when the user enters their email on a genuine sign-in or registration page.

@@ -195,7 +195,14 @@ class TestLoggingFlags(unittest.TestCase):
         f = self._flags("test")
         self.assertEqual(f["fakeSignals"], "true")
         self.assertEqual(f["errorLog"], "true")
+        self.assertEqual(f["eventLog"], "false")  # SKILL.md guardrail: off in both modes
         self.assertEqual(f["signalsLog"], "true")
+
+    def test_test_mode_turns_eventlog_off_even_if_base_has_it_on(self):
+        profile = _profile()
+        profile["settings"]["mode"] = "test"
+        js = gen.configure_init_log_signal(self.BASE.replace("eventLog: false", "eventLog: true"), profile)
+        self.assertRegex(js, r"eventLog\s*:\s*false")
 
 
 # ---------------------------------------------------------------------------
@@ -551,6 +558,67 @@ class TestClickTargetMatch(unittest.TestCase):
             f.write_text(gen.build_full_sdk(js, p), encoding="utf-8")
             out = subprocess.run([_NODE, "--check", str(f)], capture_output=True, text=True)
         self.assertEqual(out.returncode, 0, out.stderr)
+
+
+# ---------------------------------------------------------------------------
+# loggedIn audience block: the generated SDK Config must parse (2026-12-11: the
+# audience block was appended after richMediaInteraction with no comma)
+# ---------------------------------------------------------------------------
+def _logged_in_profile():
+    p = _acme_profile()
+    p["settings"]["emailCapture"] = "enabled"
+    # Stored profile key is "identification"; it configures the loggedIn signal.
+    p["signals"]["identification"] = {"enabled": True, "triggerType": "change",
+                                      "selector": "input#username", "pageUrl": "/my-account/"}
+    return p
+
+
+class TestAudienceInjection(unittest.TestCase):
+    def _bundle(self):
+        p = _logged_in_profile()
+        js = gen._inject_audience_signal(_configure(p), p)
+        return gen._update_privacy_targets(gen.build_full_sdk(js, p), p)
+
+    def test_audience_block_injected_once(self):
+        self.assertEqual(self._bundle().count('signalType: "audience"'), 1)
+
+    def test_comma_rules(self):
+        p = _logged_in_profile()
+        tail = "\n        }\n    };"
+        for head, expected in (("signals: { a: { x: 1 }\n            }", "},\n"),
+                               ("signals: { a: { x: 1 }\n            },", "},\n"),
+                               ("signals: {", "{\n")):
+            with self.subTest(head=head):
+                out = gen._inject_audience_signal("var cfg = { " + head + tail, p)
+                self.assertIn(expected + "            // ----", out)
+                self.assertNotIn(",,", out.replace(" ", "").replace("\n", ""))
+
+    @unittest.skipUnless(_NODE, "node not installed")
+    def test_bundle_with_audience_parses(self):
+        self.assertIsNone(gen.check_js_syntax(self._bundle()))
+
+    @unittest.skipUnless(_NODE, "node not installed")
+    def test_syntax_check_reports_error(self):
+        self.assertIsNotNone(gen.check_js_syntax("var cfg = { a: {} b: {} };"))
+
+
+# ---------------------------------------------------------------------------
+# Tampermonkey @require URL is percent-encoded (spaces in "Acoustic SDK Configs")
+# ---------------------------------------------------------------------------
+class TestTampermonkeyRequireUrl(unittest.TestCase):
+    def test_spaces_encoded(self):
+        self.assertEqual(gen.file_url("/Users/x/Acoustic SDK Configs/acme/a.js"),
+                         "file:///Users/x/Acoustic%20SDK%20Configs/acme/a.js")
+
+    def test_windows_path(self):
+        self.assertEqual(gen.file_url("C:\\Users\\x\\Acoustic SDK Configs\\a.js"),
+                         "file:///C:/Users/x/Acoustic%20SDK%20Configs/a.js")
+
+    def test_userscript_header(self):
+        tm = gen.build_tampermonkey(_acme_profile(), "a.js", "/Users/x/Acoustic SDK Configs/acme/a.js")
+        self.assertIn("// @require      file:///Users/x/Acoustic%20SDK%20Configs/acme/a.js", tm)
+        self.assertIn("file:///Users/x/Acoustic%20SDK%20Configs/acme/*", tm)
+        self.assertNotIn("Acoustic SDK Configs", tm)
 
 
 if __name__ == "__main__":

@@ -402,7 +402,7 @@ help.cssGet('.price', 'innerText', 'ne')               // European: "49,99 €" 
 
 ## Signals by subscription tier
 
-**Every signal is available on every tier — Connect Pro, Premium, and Ultimate are identical in signal scope:** add-to-cart, remove-from-cart, order, identification, error, page view, product view, product configuration, on-site search, and rich media interaction.
+**Every signal is available on every tier — Connect Pro, Premium, and Ultimate are identical in signal scope:** add-to-cart, remove-from-cart, order, loggedIn, error, page view, product view, product configuration, on-site search, and rich media interaction.
 
 Whether a signal is configured for a given site depends on that site's functionality, never on the subscription tier.
 
@@ -425,9 +425,12 @@ pageView: {
 ```
 
 ### 2. Capture email on field change (store only — no signal sent)
+
+`loggedIn` replaces the deprecated `identification` signal. They are similar, not identical: `loggedIn` requires `loginMethod`.
+
 ```js
-identification: {
-    signal: { signalType: "identification" },
+loggedIn: {
+    signal: { signalType: "loggedIn", loginMethod: "email" }, // loginMethod is required
     triggers: [{ attributes: { "event.type": "change", "target.tlType": "textBox" } }],
     enhance: function (signal, help) {
         const value = help.webEvent.target.currState?.value || "";
@@ -553,6 +556,6 @@ Any trigger attribute value can be a `RegExp` instead of a string:
 | A trigger is not firing | Set `eventLog: true`. Find the webEvent. Check exact attribute path and value. |
 | Trigger fires but signal not sent | `enhance` is returning `null`/`false`. Add `console.log` at start of enhance. Check required fields are non-empty. |
 | Signal in console but not in Connect | Check `fakeSignals: false`. Verify `appKey`. Check Network tab for collector POST. |
-| Audience / email is empty | Identification must fire before this signal. Check `help.retrieve("userEmail")`. |
+| Audience / email is empty | loggedIn must fire before this signal. Check `help.retrieve("userEmail")`. |
 | Ajax trigger never matches | Confirm `addAjaxListener: true` in `initLibAdv` and `"ajaxListener"` in `messageTypes`. Use `eventLog: true`. |
 | `response` is undefined in ajax enhance | Response body logging must be enabled: `log.responseData: true` in the ajaxListener settings the SDK Config passes to the SDK. |

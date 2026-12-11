@@ -19,8 +19,12 @@ import argparse
 import hashlib
 import json
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import time
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -51,7 +55,7 @@ SIGNAL_KEY_MAP: dict[str, str] = {
     "addToCart": "addToCart",
     "order": "order",
     "onSiteSearch": "onSiteSearch",
-    "identification": "loggedIn",
+    "identification": "loggedIn",  # stored profile key for the loggedIn signal (identification is deprecated)
     "richMediaInteraction": "richMediaInteraction",
     "formSubmit": "formSubmit",
 }
@@ -689,7 +693,7 @@ def _inject_audience_signal(js: str, profile: dict[str, Any]) -> str:
     the typed value, and stores it via help.store("audience", {Email: ...}).
     It always returns false — it is NOT an Acoustic Connect signal.
 
-    Injected automatically whenever identification is enabled. Uses the most
+    Injected automatically whenever the loggedIn signal (profile key `identification`) is enabled. Uses the most
     specific selector available: target.id if an id was confirmed, else target.name.
     """
     identification = profile.get("signals", {}).get("identification", {})
@@ -708,14 +712,14 @@ def _inject_audience_signal(js: str, profile: dict[str, Any]) -> str:
     elif name_m:
         trig_key, trig_val = "target.name", name_m.group(1)
     else:
-        print("[ACO] WARNING: identification selector unclear — audience signal not injected", file=sys.stderr)
+        print("[ACO] WARNING: loggedIn (profile key identification) selector unclear — audience signal not injected", file=sys.stderr)
         return js
 
     audience_block = (
         "\n"
         "            // ---------------------------------------------------------------\n"
-        "            // Audience utility signal — injected automatically when identification\n"
-        "            // is configured. NOT an Acoustic Connect signal (always returns false).\n"
+        "            // Audience utility signal — injected automatically when the loggedIn\n"
+        "            // signal is configured. NOT an Acoustic Connect signal (always returns false).\n"
         "            // Captures the email address typed into the identified form field and\n"
         "            // stores it in sessionStorage. Other signals read from sessionStorage\n"
         "            // to populate their audience object (help.retrieve(\'audience\') || {}).\n"
@@ -745,14 +749,19 @@ def _inject_audience_signal(js: str, profile: dict[str, Any]) -> str:
         print("[ACO] WARNING: could not find cfg.signals close — audience signal not injected", file=sys.stderr)
         return js
 
-    return js[:idx] + audience_block + js[idx:]
+    # The block is appended after the last signal, so that signal needs a comma
+    # after its closing brace. Add one unless the signals object is empty or the
+    # last signal already ends with a trailing comma (a doubled comma is a syntax error).
+    head = js[:idx].rstrip()
+    sep = "" if head.endswith((",", "{")) else ","
+    return head + sep + audience_block + js[idx:]
 
 
 def _update_privacy_targets(js: str, profile: dict[str, Any]) -> str:
     """
     Add the identified email field selectors to config.services.message.privacy targets.
 
-    When identification is configured, the specific email field selectors
+    When the loggedIn signal (profile key `identification`) is configured, the email field selectors
     (e.g. input#Email, [name='Email']) are added to the exclude:true/maskType:2
     privacy rule so the field is captured without masking.
     """
@@ -780,7 +789,7 @@ def _update_privacy_targets(js: str, profile: dict[str, Any]) -> str:
         return js
 
     extra = "".join(f"\n                {t}," for t in new_targets)
-    comment = "\n                // Identified email field — captured without masking (identification signal):"
+    comment = "\n                // Identified email field — captured without masking (loggedIn signal):"
     return js.replace(marker, comment + extra + "\n                " + marker, 1)
 
 
@@ -836,8 +845,9 @@ def configure_init_log_signal(base_js: str, profile: dict[str, Any]) -> str:
     # --- Top-level cfg flags ---
     is_test = mode == "test"
     js = re.sub(r"(fakeSignals\s*:\s*)(true|false)", rf"\g<1>{'true' if is_test else 'false'}", js)
-    # Always enable logging in test mode so console output is visible
-    js = re.sub(r"(eventLog\s*:\s*)(true|false)", rf"\g<1>{'true' if is_test else 'false'}", js)
+    # eventLog is off in both modes (SKILL.md logging flag guardrail): it prints every raw
+    # webEvent and floods the console. signalsLog and errorLog give the test-mode output.
+    js = re.sub(r"(eventLog\s*:\s*)(true|false)", r"\g<1>false", js)
     js = re.sub(r"(signalsLog\s*:\s*)(true|false)", r"\g<1>true", js)
     # errorLog: on while testing, off in production (see SKILL.md logging flag guardrail)
     js = re.sub(r"(errorLog\s*:\s*)(true|false)", rf"\g<1>{'true' if is_test else 'false'}", js)
@@ -1025,6 +1035,16 @@ def build_full_sdk(configured_init_log_signal: str, profile: dict[str, Any]) -> 
 # Tampermonkey userscript
 # ---------------------------------------------------------------------------
 
+def file_url(abs_path: str) -> str:
+    """
+    file:/// URL for an absolute path, percent-encoded so a folder name with spaces
+    (the default "Acoustic SDK Configs" folder) or other reserved characters still
+    loads. Backslashes become slashes and a Windows drive colon is kept.
+    """
+    path = abs_path.replace("\\", "/").lstrip("/")
+    return "file:///" + urllib.parse.quote(path, safe="/:")
+
+
 def build_tampermonkey(profile: dict[str, Any], bundle_filename: str, bundle_abs_path: str) -> str:
     """
     Build a lightweight Tampermonkey userscript that @require-loads the SDK Config
@@ -1051,7 +1071,8 @@ def build_tampermonkey(profile: dict[str, Any], bundle_filename: str, bundle_abs
 
     # Tampermonkey requires file:// URLs with triple slash on Mac/Linux
     # and file:/// on Windows — file:/// works on all platforms.
-    require_url = "file:///" + bundle_abs_path.replace("\\", "/").lstrip("/")
+    require_url = file_url(bundle_abs_path)
+    allow_dir = file_url(bundle_abs_path.replace("\\", "/").rsplit("/", 1)[0] + "/")
 
     return dedent(f"""\
         // ==UserScript==
@@ -1072,7 +1093,7 @@ def build_tampermonkey(profile: dict[str, Any], bundle_filename: str, bundle_abs
         // HOW TO USE:
         //   1. Install Tampermonkey in Chrome (tampermonkey.net)
         //   2. In Tampermonkey Settings → Security, add the absolute path of your output
-        //      folder to "Allowlist for @require" — e.g.:  file://{bundle_abs_path[:bundle_abs_path.rfind('/')+1]}*
+        //      folder to "Allowlist for @require" — e.g.:  {allow_dir}*
         //      (Without this, Tampermonkey blocks local file:// @require for security.)
         //   3. Tampermonkey dashboard → + → paste this file content → Save
         //      OR: Utilities → Import from file → select this .user.js file
@@ -1084,7 +1105,9 @@ def build_tampermonkey(profile: dict[str, Any], bundle_filename: str, bundle_abs
         //   Type 4  = Interaction (click, change) — inspect target attributes
         //   Type 5  = Signal fired — expand payload to verify required fields
         //   signalsLog:true shows every emitted signal payload
-        //   eventLog:true   shows every SDK event processed
+        //   eventLog:false  in test and production. Raw Type 2/4 events print only with
+        //                   eventLog:true: set it in your local copy while hunting a trigger,
+        //                   and never hand over a config with it on.
     """)
 
 
@@ -1140,7 +1163,9 @@ def review_markdown(profile: dict[str, Any], warnings: list[str], d_slug: str, b
         "",
         "## Reading the console",
         "",
-        "With `eventLog: true` and `signalsLog: true` active in test mode, look for:",
+        "Test mode sets `signalsLog: true` and `eventLog: false`, so signals and errors print but raw",
+        "Type 2 and Type 4 events don't. To see those while hunting a trigger, set `eventLog: true` in",
+        "your local copy only (never in a config you hand over), then look for:",
         "",
         "| Console type | What it means | What to do |",
         "|---|---|---|",
@@ -1292,6 +1317,13 @@ def main() -> int:
         print(f"[ACO] ERROR: Config contains {len(todo_lines)} unresolved TODO line(s): {todo_lines}", file=sys.stderr)
         print("[ACO] Fix: add field sources to the profile signals, then regenerate.", file=sys.stderr)
         sys.exit(2)  # exit code 2 = TODOs present
+    # --- Syntax hard-block: a bundle that doesn't parse breaks every signal on the site ---
+    syntax_error = check_js_syntax(full_sdk)
+    if syntax_error:
+        print("[ACO] ERROR: generated SDK Config fails `node --check`:", file=sys.stderr)
+        print(syntax_error, file=sys.stderr)
+        print("[ACO] This is a generator defect, not a profile problem: report it with the profile.", file=sys.stderr)
+        sys.exit(3)  # exit code 3 = generated JavaScript does not parse
     bundle_path.write_text(full_sdk, encoding="utf-8")
     tm_path.write_text(tampermonkey, encoding="utf-8")
     review_path.write_text(review_markdown(profile, warnings, d_slug, bundle_name), encoding="utf-8")
@@ -1311,6 +1343,27 @@ def main() -> int:
     return 0
 
 
+def check_js_syntax(js: str) -> str | None:
+    """
+    Parse the generated SDK Config with `node --check` and return node's error text,
+    or None when it parses. When node isn't installed, warn on stderr and return None:
+    the check is a safety net, and the skill still runs where node is missing.
+    """
+    node = shutil.which("node")
+    if not node:
+        print("[ACO] WARNING: node not found — generated SDK Config was not syntax-checked", file=sys.stderr)
+        return None
+    with tempfile.TemporaryDirectory() as tmp:
+        js_path = Path(tmp) / "sdk-config-check.js"
+        js_path.write_text(js, encoding="utf-8")
+        try:
+            out = subprocess.run([node, "--check", str(js_path)], capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.SubprocessError) as error:
+            print(f"[ACO] WARNING: node --check could not run ({error}) — not syntax-checked", file=sys.stderr)
+            return None
+    return None if out.returncode == 0 else (out.stderr or out.stdout).strip()
+
+
 def _next_steps(profile: dict[str, Any], bundle_name: str = "") -> list[str]:
     inspection = profile.get("inspection", {})
     rnd = inspection.get("round", 0)
@@ -1324,7 +1377,7 @@ def _next_steps(profile: dict[str, Any], bundle_name: str = "") -> list[str]:
     if rnd == 0:
         steps += [
             "Visit: homepage, product page, cart, checkout, order confirmation, search",
-            "In DevTools Console: perform add-to-cart, search, checkout — note [ACO] type 4 and type 5 dlListener events",
+            "In DevTools Console: perform add-to-cart, search, checkout — note [ACO] type 4 and type 5 dlListener events (raw events print only with eventLog: true, set in your local copy)",
             "Report back: which dataLayer events fired? (or 'no dataLayer' if none seen)",
         ]
     elif dl is True and not dl_events:
@@ -1341,7 +1394,7 @@ def _next_steps(profile: dict[str, Any], bundle_name: str = "") -> list[str]:
         ]
     elif dl is False:
         steps += [
-            "Look at [ACO] type 4 events in console for each key interaction",
+            "Look at [ACO] type 4 events in console for each key interaction (set eventLog: true in your local copy to print them)",
             "Copy target.id or target.attributes from type 4 output for each signal",
             "Update each signal's clickInfo in the profile and regenerate",
         ]
