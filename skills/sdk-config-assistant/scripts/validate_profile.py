@@ -41,7 +41,7 @@ ALLOWED_ECOMMERCE_SCHEMAS = {"auto", "ga4", "ua", "custom", "gtag"}
 _JS_IDENT_RE = re.compile(r"^[A-Za-z_$][A-Za-z0-9_$]*$|^[0-9]+$")
 KNOWN_SIGNALS = {
     "pageView",
-    "identification",
+    "identification",  # stored key for the loggedIn signal; existing profiles depend on it
     "productView",
     "addToCart",
     "order",
@@ -163,7 +163,7 @@ def validate(profile: dict[str, Any]) -> tuple[list[str], list[str]]:
     identification = signals.get("identification", {})
     if identification.get("enabled") and email_capture == "disabled":
         errors.append(
-            "identification cannot be enabled when settings.emailCapture is disabled."
+            "identification (the loggedIn signal) cannot be enabled when settings.emailCapture is disabled."
         )
 
     serialized = json.dumps(profile)

@@ -121,7 +121,7 @@ All signals are available on every subscription tier — Pro, Premium, and Ultim
 
 | Signal | Every tier |
 |---|:---:|
-| identification, accountRegistered | ✅ |
+| loggedIn, accountRegistered | ✅ |
 | addToCart, order | ✅ |
 | pageView, productView, onSiteSearch, productConfiguration | ✅ |
 | richMediaInteraction | ⚠️ Skeleton only — needs a site-specific manual enhance |

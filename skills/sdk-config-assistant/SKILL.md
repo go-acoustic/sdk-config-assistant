@@ -1229,7 +1229,7 @@ Then silently:
 
 | # | Signal | Captures |
 |---:|---|---|
-| 1 | `identification` (audience email — sign-in) | Email captured from the sign-in form |
+| 1 | `loggedIn` (audience email — sign-in) | Email captured from the sign-in form |
 | 2 | `accountRegistered` (audience email — registration) | Email captured from the registration success page |
 | 3 | `addToCart` | Product added to basket — ID, name, price, quantity |
 | 4 | `order` (purchase / conversion) | Purchase conversion — order ID, revenue, items |
@@ -1238,6 +1238,8 @@ Then silently:
 | 7 | `onSiteSearch` | Search term, result count, effect |
 | 8 | `productConfiguration` | Colour / size / quantity selector interactions |
 | 9 | `richMediaInteraction` | Video, podcast, download events |
+
+> **`loggedIn`, not `identification`.** The SDK Config sends `signalType: "loggedIn"`, the current signal; `identification` is its deprecated predecessor (similar, not identical: `loggedIn` requires `loginMethod`). Call it `loggedIn` in everything the user sees. The website profile still stores it under the key `signals.identification`, because `validate_profile.py`, the generator and existing profiles depend on that key; read that key as the loggedIn signal and never write a new `signals.loggedIn` key.
 
 > ⚠️ `richMediaInteraction` — available on every tier, but **no enhance function is generated**. The signal block is emitted as a skeleton. Configuring video/audio/download interactions requires a site-specific manual enhance written by the implementer after inspecting the media elements on the customer's site. Do not claim this signal is "configured" — it must be explicitly flagged as requiring manual work in the implementation review.
 
@@ -1273,7 +1275,7 @@ Render this HTML, substituting `CUSTOMER_NAME` and `TIER` with the actual values
       <div style="display:flex;align-items:flex-start;gap:10px;margin-bottom:8px">
         <i class="ti ti-circle-check" style="font-size:16px;color:#00DF8F;flex-shrink:0;margin-top:2px" aria-hidden="true"></i>
         <div>
-          <div style="font-size:13px;font-weight:500;color:var(--color-text-primary)">identification</div>
+          <div style="font-size:13px;font-weight:500;color:var(--color-text-primary)">loggedIn</div>
           <div style="font-size:11px;color:var(--color-text-tertiary)">Audience email — sign-in form</div>
         </div>
       </div>
@@ -1325,7 +1327,7 @@ Render this HTML, substituting `CUSTOMER_NAME` and `TIER` with the actual values
 - Move a signal to "Not applicable to this site" only when the site demonstrably lacks that functionality (no cart, no search, no product pages, no media), and give the reason as the row subtitle. Omit that column entirely when every signal applies.
 - Never omit a signal because of the tier — Pro, Premium, and Ultimate all get the full set.
 
-Use "Audience email — sign-in form" as the subtitle for `identification` and "Audience email — registration form" for `accountRegistered`.
+Use "Audience email — sign-in form" as the subtitle for `loggedIn` (profile key `identification`) and "Audience email — registration form" for `accountRegistered`.
 
 After rendering the widget, use `AskUserQuestion` to collect the remaining missing information (app key, collector URL, environment) as described in steps 1b–1e above.
 
@@ -1360,7 +1362,7 @@ Navigate to page
 | Page type | URL pattern | Key interaction | Visit when |
 |---|---|---|---|
 | Homepage | `/` | None (Type 2 only) | Always |
-| Sign-in | `/login` or `/account/signin` | Fill email field → `change` event → identification signal | Site has a sign-in form |
+| Sign-in | `/login` or `/account/signin` | Fill email field → `change` event → loggedIn signal | Site has a sign-in form |
 | Registration form | `/register`, `/signup`, `/create-account` | Confirm email field exists; `change` event stores email for accountRegistered | Site has a registration form |
 | Registration success | `/register/success`, `/account/created` | LOAD event → accountRegistered fires with stored email | Site has a registration flow |
 | Product listing page (PLP) | `/category/...` | None (Type 2 only) | Site has category or listing pages |
@@ -1457,10 +1459,37 @@ const signals = {
   // Platform hints from page source
   shopifyPresent: !!(window.Shopify),
   bigCommercePresent: !!(window.BCData || document.querySelector('[data-entity-id]')),
-  wooCommercePresent: !!(document.querySelector('.woocommerce')),
+  // WooCommerce: a block-theme or page-builder homepage can carry no `.woocommerce` markup,
+  // so also look for its body classes, assets and globals.
+  wooCommercePresent: !!(document.querySelector('.woocommerce, body[class*="woocommerce"], link[href*="/plugins/woocommerce/"], script[src*="/plugins/woocommerce/"], [class*="wc-block-"]') || window.wc || window.woocommerce_params || window.wc_add_to_cart_params),
+  productJsonLd: [...document.querySelectorAll('script[type="application/ld+json"]')].some(s => /"@type"\s*:\s*"Product"/.test(s.textContent || '') && /"offers"\s*:/.test(s.textContent || '')),
 };
+// productJsonLd needs a Product with offers (a priced item), not just a Product mention:
+// review and SaaS sites mark up Product too.
+// Store probe: when the homepage shows no store, read the shop and first product page.
+// fetch() + DOMParser reads the HTML without navigating or running its scripts, so the
+// "no other page before Step 2a" guardrail still holds. Never add to cart or submit anything.
+signals.storeProbe = null;
+if (!signals.shopifyPresent && !signals.bigCommercePresent && !signals.wooCommercePresent && !signals.productJsonLd) {
+  const productLink = document.querySelector('a[href*="/product/"], a[href*="/products/"]');
+  const paths = ['/shop/', '/products/', '/store/'];
+  if (productLink && productLink.origin === location.origin) paths.push(productLink.pathname);
+  for (const path of paths) {
+    try {
+      const res = await fetch(path, { credentials: 'include', redirect: 'follow' });
+      if (!res.ok || new URL(res.url).origin !== location.origin) continue;
+      const doc = new DOMParser().parseFromString(await res.text(), 'text/html');
+      const woo = !!doc.querySelector('body[class*="woocommerce"], .woocommerce, form.cart, .add_to_cart_button, link[href*="/plugins/woocommerce/"], script[src*="/plugins/woocommerce/"]');
+      const jsonLd = [...doc.querySelectorAll('script[type="application/ld+json"]')].some(s => /"@type"\s*:\s*"Product"/.test(s.textContent || '') && /"offers"\s*:/.test(s.textContent || ''));
+      if (woo || jsonLd) { signals.storeProbe = { path, woo, productJsonLd: jsonLd }; break; }
+    } catch (e) { /* unreachable path: try the next one */ }
+  }
+  if (signals.storeProbe?.woo) signals.wooCommercePresent = true;
+}
 JSON.stringify(signals, null, 2);
 ```
+
+If `wooCommercePresent` became true only through `storeProbe`, name the probed path in the Step 2a-5 status line (`Site classified as Standard ecommerce (WooCommerce, found on /shop/) — …`) so the user can see why.
 
 **Step 2a-3 — Apply the detection checklist (priority order)**
 
@@ -1475,14 +1504,14 @@ Otherwise, using the output from Step 2a-2 and the checklist from `references/si
 | 3 | `hasDonationForm` true, or h1/meta contains "donate", "fundrais", "charity", "nonprofit" | `nonprofit-fundraising` |
 | 4 | `hasInsuranceTerms` true and domain/meta contains "insur", "protect", "cover" | `insurance` |
 | 5 | `hasLoanTerms` true, or domain/title contains "bank", "finance", "credit", "mortgage", "loan" | `financial-services` |
-| 6 | Title/h1/meta contains "membership", "join", "subscribe", "association"; or `hasMembershipTerms` true **and** the site shows no store (no `shopifyPresent` / `bigCommercePresent` / `wooCommercePresent`, and no `add_to_cart` / `purchase` / `view_item` / `addToCart` in `dataLayerEvents`). A membership link in the navigation of a site that sells goods is not enough | `membership-association` |
+| 6 | Title/h1/meta contains "membership", "join", "subscribe", "association"; or `hasMembershipTerms` true **and** the site shows no store (no `shopifyPresent` / `bigCommercePresent` / `wooCommercePresent` / `productJsonLd`, `storeProbe` null, and no `add_to_cart` / `purchase` / `view_item` / `addToCart` in `dataLayerEvents`). A membership link in the navigation of a site that sells goods is not enough | `membership-association` |
 | 7 | Title/h1/meta contains "course", "curriculum", "textbook", "learning", "e-learn", "publish" | `education-publishing` |
 | 8 | Title/h1/meta contains "oracle", "tarot", "spiritual", "crystal", "wellness", "holistic" | `spiritual-wellness-ecommerce` |
 | 9 | Title/h1/meta contains "resort", "hotel", "golf", "spa", "lodge", "hospitality", "stay" | `hospitality-travel` |
 | 10 | Title/h1/meta contains "broadband", "mobile plan", "telecom", "ISP", "utility", "energy plan" | `telecom-utilities` |
 | 11 | `hasApplicationForm` true, or title/meta contains "apply for", "become a", "dealer", "franchise", "pub lease" | `b2b-application-portal` |
 | 12 | Title/meta contains "advertis", "media kit", "lead gen", "CPM", "publisher", "ad network" | `media-leadgen` |
-| 13 | `shopifyPresent`, `bigCommercePresent`, `wooCommercePresent` true, OR no other check matched and a standard ecommerce dataLayer event (`add_to_cart`, `purchase`, `view_item`, `addToCart`) is in `dataLayerEvents` | `standard-ecommerce` |
+| 13 | `shopifyPresent`, `bigCommercePresent`, `wooCommercePresent` true (from the homepage or `storeProbe`), OR no other check matched and either `productJsonLd` is true, `storeProbe` is not null, or a standard ecommerce dataLayer event (`add_to_cart`, `purchase`, `view_item`, `addToCart`) is in `dataLayerEvents` | `standard-ecommerce` |
 | 14 | No match | `unknown` |
 
 **Step 2a-4 — Write siteCategory to the profile**
@@ -1884,13 +1913,15 @@ Fix validation errors. Report warnings as review items.
 
 > Every `// TODO: map signal.*` line is a field that sends nothing to Acoustic — a complete capture failure for that signal field.
 
+**Syntax hard-block (exit code 3).** After the TODO scan the generator parses the SDK Config with `node --check`. If it doesn't parse, it prints node's error, writes nothing, and exits with code 3. That is a generator defect, not a profile problem: don't hand-edit the output to make it parse. Show the error as a single blocker line and stop. When `node` isn't installed the generator prints `node not found — generated SDK Config was not syntax-checked` and carries on; run `node --check` on the file yourself before Step 10 if any JavaScript runtime is available.
+
 **Step D — Automatic config enhancements (generated by generate_sdk_patched.py)**
 
 These are injected automatically on every generation run — no manual steps required.
 
 **D-1: Audience utility signal**
 
-When `identification` is enabled in the profile, the generator injects an `audience` signal into `cfg.signals`. This signal:
+When the loggedIn signal is enabled in the profile (`signals.identification.enabled`), the generator injects an `audience` signal into `cfg.signals`. This signal:
 
 - Fires on the confirmed email field's `change` event (using `target.id` if confirmed, otherwise `target.name`)
 - Captures the typed email via `help.webEvent.target.currState.value`
@@ -1908,7 +1939,7 @@ signal.audience = help.retrieve('audience') || {};
 
 **D-2: Privacy targets update**
 
-When `identification` is enabled, the generator adds the confirmed email field selectors (e.g. `[name="Email"]`, `#Email`) to the `config.services.message.privacy` targets list. These selectors are added to the existing `exclude: true / maskType: 2` rule — meaning those specific fields are **captured without masking**. Without this update the email field value appears as `XXXXX` in Tealeaf replay and the identification signal cannot read it.
+When the loggedIn signal is enabled (`signals.identification.enabled`), the generator adds the confirmed email field selectors (e.g. `[name="Email"]`, `#Email`) to the `config.services.message.privacy` targets list. These selectors are added to the existing `exclude: true / maskType: 2` rule — meaning those specific fields are **captured without masking**. Without this update the email field value appears as `XXXXX` in Tealeaf replay and the loggedIn signal cannot read it.
 
 ---
 
@@ -2201,7 +2232,7 @@ The `.user.js` file does NOT embed the SDK Config — it uses `@require file:///
 Write these as literal numbered steps (substitute the real domain-slug/domain):
 
 1. If you don't already have it, install the [Tampermonkey extension](https://www.tampermonkey.net/) for Chrome, then enable **Allow User Scripts** at `chrome://extensions`.
-2. In Tampermonkey → **Settings** → **Security**, add your output folder to the **Allowlist for @require** — e.g. `file:///path/to/sdk-config-assistant/<host>/*`. Without this, Tampermonkey blocks `file://` `@require` loads.
+2. In Tampermonkey → **Settings** → **Security**, add your output folder to the **Allowlist for @require** — copy the `e.g.` line from the generated `.tamperMonkeyConfig.js`, which is already URL-encoded (a space is `%20`, so the default `Acoustic SDK Configs` folder reads `Acoustic%20SDK%20Configs`). Without this, Tampermonkey blocks `file://` `@require` loads.
 3. Open the Tampermonkey dashboard → **Utilities** tab → **Import from file**.
 4. Select `acoConnectSdkConfig-<domain-slug>.tamperMonkeyConfig.js` from this output folder.
 5. Click **Install**.
@@ -2290,7 +2321,7 @@ signal_status = profile.get('acoustic', {}).get('signalStatus', {})
 
 desc_map = {
     "pageView":              "Every page load (URL, title, category)",
-    "identification":        "Email capture from sign-in",
+    "identification":        "Email capture from sign-in",  # stored key for the loggedIn signal
     "accountRegistered":     "Email capture from registration success page",
     "addToCart":             "Product added to basket (ID, name, price, quantity)",
     "productView":           "Product detail page view",
@@ -2312,6 +2343,7 @@ RESULT_OPTIONS = [
 rows = []
 for sig, st in signal_status.items():
     desc      = desc_map.get(sig, sig)
+    name      = {"identification": "loggedIn"}.get(sig, sig)  # display name; data-sig keeps the stored key
     attempts  = st.get('attempts', 0)
     max_att   = st.get('maxAttempts', 2)
     escalated = st.get('completed') is False
@@ -2324,7 +2356,7 @@ for sig, st in signal_status.items():
                     background:var(--color-background-secondary);border-radius:8px;margin-bottom:6px">
           <div style="flex:1">
             <div style="display:flex;align-items:center;gap:8px">
-              <span style="font-size:12px;font-weight:600;color:var(--color-text-primary)">{sig}</span>
+              <span style="font-size:12px;font-weight:600;color:var(--color-text-primary)">{name}</span>
               <span style="font-size:10px;background:#FFF3CD;color:#b45309;padding:1px 7px;border-radius:20px;font-weight:600">Acoustic Services required</span>
             </div>
             <div style="font-size:10px;color:var(--color-text-tertiary)">{desc}</div>
@@ -2350,7 +2382,7 @@ for sig, st in signal_status.items():
                     background:var(--color-background-secondary);border-radius:8px;margin-bottom:6px">
           <div style="flex:1;min-width:0">
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">
-              <span style="font-size:12px;font-weight:600;color:var(--color-text-primary)">{sig}</span>
+              <span style="font-size:12px;font-weight:600;color:var(--color-text-primary)">{name}</span>
               <span style="font-size:10px;color:var(--color-text-tertiary)">{desc}</span>
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap">{pills}</div>
@@ -2779,7 +2811,7 @@ For each signal in `to_reinspect`, navigate to the relevant page and re-run capt
 | Signal | Page | Key interaction |
 |---|---|---|
 | `pageView` | Homepage `/` | Type 2 capture |
-| `identification` | Sign-in page | Fill dummy email, capture `change` event |
+| `loggedIn` (profile key `identification`) | Sign-in page | Fill dummy email, capture `change` event |
 | `accountRegistered` | Registration form | Confirm email field; note both URL paths |
 | `addToCart` | Product display page | Simulate add-to-cart, capture Type 4 |
 | `productView` | Product display page | Type 2 + dataLayer ecommerce |
@@ -4046,13 +4078,13 @@ Use `AskUserQuestion` with this question and two options, showing only relevant 
 
 Do not ask already-passed signals to be re-validated. Show only corrected or pending signals in the question context. Escalated and accepted-exception signals are reported but do not block this gate.
 
-After the user confirms signals are verified, navigate the customer journey and confirm:
+After the user confirms signals are verified, navigate the customer journey and confirm. Test mode has `eventLog: false`, so the console shows Type 5 `logSignal` payloads and errors, not raw Type 2 or Type 4 events; when a signal doesn't fire and you need those to find out why, set `eventLog: true` in your local copy only:
 
-- Every page load produces a Type 2 console message with correct URL/title
-- Clicking Add to Bag produces a Type 4 followed immediately by a Type 5 `logSignal` (addToCart payload)
+- Every page load produces a `pageView` Type 5 `logSignal` with the correct URL and title
+- Clicking Add to Bag produces a Type 5 `logSignal` with the addToCart payload
 - Type 5 signal payload has no null required fields, correct types, no PII
 - `onSiteSearch` Type 5 fires on search results page with correct `numberOfResults` and `effect`
-- `identification` Type 5 fires on sign-in or registration form submit (not newsletter/marketing forms)
+- `loggedIn` Type 5 fires on sign-in or registration form submit (not newsletter/marketing forms)
 - `order` Type 5 fires on confirmation page, not on back-navigation/refresh
 - `productConfiguration` Type 5 fires on each colour/size/qty interaction with correct `configurationType` and `actionState`; `productId` and `productName` are non-null; no duplicate fires on the same interaction
 
@@ -4408,7 +4440,7 @@ run_record = {
     'reasonCodes': env_json('REASON_CODES', []),
     'feedbackId': None,
     'feedbackSkipped': False,
-    'handoffChoice': None,   # set by Step 14b-E only if the user clicks "Use coding assistant"
+    'handoffChoice': None,   # set by Step 14b-E only if the user clicks Use coding assistant
     'handoffSurface': None,  # set by Step 14b-E with handoffChoice: desktop | vscode_or_terminal
 }
 
@@ -4626,7 +4658,7 @@ Before rendering, substitute `SIGNAL_OPTIONS` with one `<button>` element per si
 
 Signal button template: `<button class="mpill" data-signal="SIGNAL_NAME" onclick="toggleSignal(this)">SIGNAL_LABEL</button>`
 
-Signal labels: `identification` → "Identification" · `accountRegistered` → "Account registered" · `addToCart` → "Add to cart" · `order` → "Order" · `pageView` → "Page view" · `productView` → "Product view" · `onSiteSearch` → "On-site search" · `productConfiguration` → "Product configuration" · `richMediaInteraction` → "Rich media interaction"
+Signal labels: `identification` (the loggedIn signal's stored key) → "Logged in" · `accountRegistered` → "Account registered" · `addToCart` → "Add to cart" · `order` → "Order" · `pageView` → "Page view" · `productView` → "Product view" · `onSiteSearch` → "On-site search" · `productConfiguration` → "Product configuration" · `richMediaInteraction` → "Rich media interaction"
 
 ```html
 <style>

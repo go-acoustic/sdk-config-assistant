@@ -167,7 +167,9 @@ Optional:
 
 Prefer real confirmation ID and payload data. For behavioural B2B conversions, a synthetic ID such as `demo-<timestamp>` is permitted only when labelled non-financial and deduplicated.
 
-## identification
+## loggedIn
+
+`signalType: "loggedIn"`, the current signal; `identification` is its deprecated predecessor (similar, not identical: `loggedIn` requires `loginMethod`, which the generator sets to `"email"`). The website profile stores it under the key `signals.identification`, which `validate_profile.py` and the generator depend on.
 
 **Trigger:** `event.type: "change"` on the email input field (Type 4 `valueChange` event). Fires when the user enters or changes their email address on a sign-in or registration page.
 
