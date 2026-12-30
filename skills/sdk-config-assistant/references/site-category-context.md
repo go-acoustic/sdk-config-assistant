@@ -108,7 +108,7 @@ Run these checks in order. Stop at the first match.
 
 **"Cart" does not exist.** The appointment scheduler is the conversion flow. Map `addToCart` to the "Request appointment" or "Book now" click.
 
-**Identification signal is important** — logged-in patient portals often expose patient ID for the `identification` signal.
+**The loggedIn signal is important** — logged-in patient portals often expose patient ID for the `loggedIn` signal.
 
 ---
 
@@ -191,7 +191,7 @@ Run these checks in order. Stop at the first match.
 
 **"Order" is form submission / application received.** Often no dollar amount at this stage — the loan amount or account balance may be captured as `unitPrice`.
 
-**Identification signal is high-value** — many banking sites have authenticated portals. Capture member/customer ID for `identification` signal.
+**The loggedIn signal is high-value** — many banking sites have authenticated portals. Capture member/customer ID for the `loggedIn` signal.
 
 ---
 
@@ -310,7 +310,7 @@ Run these checks in order. Stop at the first match.
 
 **No physical SKU.** Plan codes or plan names (e.g. `"500Mbps-internet"`) serve as productId.
 
-**Account authentication is common.** Capture `identification` signal on login/account pages.
+**Account authentication is common.** Capture the `loggedIn` signal on login/account pages.
 
 ---
 

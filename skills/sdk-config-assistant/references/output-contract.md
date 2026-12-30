@@ -52,7 +52,7 @@ Summarise the following in the implementation review (do not reproduce the full 
 - What `cfg.fakeSignals` does and when to flip it to `false`
 - What `cfg.eventLog` does and when to turn it on for debugging
 - The meaning of `enhance` return values: `signal` = send it, `null` = suppress
-- Where `help.retrieve("userEmail")` gets its value from (the `identification` signal stores it)
+- Where `help.retrieve("userEmail")` gets its value from (the `loggedIn` signal stores it; profile key `identification`)
 - A one-sentence description for each signal type configured for this customer
 
 ## Readiness labels

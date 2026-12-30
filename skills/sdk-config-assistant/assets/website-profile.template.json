@@ -55,6 +55,7 @@
       "fields": {}
     },
     "identification": {
+      "_note": "The loggedIn signal (signalType loggedIn). The key keeps its old name because the validator, the generator and existing profiles depend on it.",
       "enabled": false,
       "triggerType": "dataLayer",
       "dataLayerEvent": "",

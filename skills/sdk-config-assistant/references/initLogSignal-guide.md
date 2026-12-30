@@ -301,6 +301,8 @@ Fired when your website pushes an event to a data layer (GA4, Adobe, custom). Re
 { attributes: { "customEvent.name": "dlListener", "customEvent.data.event": "purchase" } }
 ```
 
+**gtag pushes (`inspection.ecommerceSchema: "gtag"`).** A site that sends GA4 with `gtag('event', 'add_to_cart', { items: [...], value, currency })` pushes an Arguments object into the dataLayer — `{ 0: "event", 1: "add_to_cart", 2: { items, value, currency, transaction_id, ... } }` — with no `event` key, so the standard dlListener ignores it. For profiles with `ecommerceSchema: "gtag"` the generator adds a `normaliseGtagPush()` step to the dlListener (for live pushes and for pushes made before the SDK Config loaded). It reshapes the push to `{ event: <index 1>, ecommerce: <index 2>, gtag: true }` and works for Arguments objects and plain arrays alike. The allow-list, the `customEvent.data.event` trigger and the GA4 item paths then work as for any other push; the generated enhance functions read the params from `customEvent.data.ecommerce`, falling back to index `2`. Other `ecommerceSchema` values leave the dlListener unchanged.
+
 ---
 
 ### Type 5 — Custom events (formSubmit and others)
@@ -400,7 +402,7 @@ help.cssGet('.price', 'innerText', 'ne')               // European: "49,99 €" 
 
 ## Signals by subscription tier
 
-**Every signal is available on every tier — Connect Essentials (Pro), Advanced (Premium), and Session Replay (Ultimate) are identical in signal scope:** add-to-cart, remove-from-cart, order, identification, error, page view, product view, product configuration, on-site search, and rich media interaction.
+**Every signal is available on every tier — Connect Essentials (Pro), Advanced (Premium), and Session Replay (Ultimate) are identical in signal scope:** add-to-cart, remove-from-cart, order, loggedIn, error, page view, product view, product configuration, on-site search, and rich media interaction.
 
 Whether a signal is configured for a given site depends on that site's functionality, never on the subscription tier.
 
@@ -423,9 +425,12 @@ pageView: {
 ```
 
 ### 2. Capture email on field change (store only — no signal sent)
+
+`loggedIn` replaces the deprecated `identification` signal. They are similar, not identical: `loggedIn` requires `loginMethod`.
+
 ```js
-identification: {
-    signal: { signalType: "identification" },
+loggedIn: {
+    signal: { signalType: "loggedIn", loginMethod: "email" }, // loginMethod is required
     triggers: [{ attributes: { "event.type": "change", "target.tlType": "textBox" } }],
     enhance: function (signal, help) {
         const value = help.webEvent.target.currState?.value || "";
@@ -551,6 +556,6 @@ Any trigger attribute value can be a `RegExp` instead of a string:
 | A trigger is not firing | Set `eventLog: true`. Find the webEvent. Check exact attribute path and value. |
 | Trigger fires but signal not sent | `enhance` is returning `null`/`false`. Add `console.log` at start of enhance. Check required fields are non-empty. |
 | Signal in console but not in Connect | Check `fakeSignals: false`. Verify `appKey`. Check Network tab for collector POST. |
-| Audience / email is empty | Identification must fire before this signal. Check `help.retrieve("userEmail")`. |
+| Audience / email is empty | loggedIn must fire before this signal. Check `help.retrieve("userEmail")`. |
 | Ajax trigger never matches | Confirm `addAjaxListener: true` in `initLibAdv` and `"ajaxListener"` in `messageTypes`. Use `eventLog: true`. |
 | `response` is undefined in ajax enhance | Response body logging must be enabled: `log.responseData: true` in the ajaxListener settings the SDK Config passes to the SDK. |

@@ -24,6 +24,7 @@ import argparse
 import datetime
 import glob
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -37,7 +38,9 @@ def slugify(value: str) -> str:
 
 
 def find_profiles_dir() -> "Path | None":
-    dirs = glob.glob("/sessions/*/mnt/sdk-config-assistant/profiles")
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from storage_root import MNT  # Cowork mount, or the Claude Code folder
+    dirs = glob.glob(MNT + "/sdk-config-assistant/profiles")
     return Path(dirs[0]) if dirs else None
 
 

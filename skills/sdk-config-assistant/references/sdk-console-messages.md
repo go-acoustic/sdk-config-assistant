@@ -1,6 +1,6 @@
 # SDK Console Message Reference
 
-When the SDK Config is in test mode (`fakeSignals: true`, `eventLog: true`), its logging code (`initLogSignal` and the loader) writes structured messages to the browser console. These messages come from the SDK Config, not from the Acoustic SDK itself. Reading these messages is the primary way to confirm signal firing, discover correct `triggers` triggers, and validate payload completeness.
+When the SDK Config is in test mode (`fakeSignals: true`, `signalsLog: true`, `errorLog: true`), its logging code (`initLogSignal` and the loader) writes structured messages to the browser console. These messages come from the SDK Config, not from the Acoustic SDK itself. `eventLog` is `false` in test and production: the raw Type 2 and Type 4 messages below print only when you set `eventLog: true` in a local copy while hunting a trigger. Never hand over a config with it on. Reading these messages is the primary way to confirm signal firing, discover correct `triggers` triggers, and validate payload completeness.
 
 ## How to see messages
 

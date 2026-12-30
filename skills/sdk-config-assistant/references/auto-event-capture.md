@@ -81,10 +81,23 @@ Run this once per page via `javascript_tool` immediately after navigation. It in
   }, true);
 
   // DATALAYER — track pushes
+  // The copy is best-effort and can never block the site's own push: gtag() pushes an
+  // Arguments object, which structuredClone rejects (DataCloneError). Arguments become a
+  // plain array ({0:'event',1:'add_to_cart',2:{items}} → ['event','add_to_cart',{items}]);
+  // anything still uncloneable falls back to JSON, then to a marker. orig() always runs.
   if (Array.isArray(window.dataLayer) && !window.dataLayer.__acoShimmed) {
     const orig = window.dataLayer.push.bind(window.dataLayer);
+    const _acoCopy = function(item) {
+      const isArgs = Object.prototype.toString.call(item) === '[object Arguments]';
+      const src = isArgs ? Array.from(item) : item;
+      try { return structuredClone(src); } catch (e1) {
+        try { return JSON.parse(JSON.stringify(src)); } catch (e2) {
+          return { __acoUncloneable: String(e1 && e1.name || e1) };
+        }
+      }
+    };
     window.dataLayer.push = (...items) => {
-      window.__acoCapture.dataLayer.push(...structuredClone(items));
+      try { window.__acoCapture.dataLayer.push(...items.map(_acoCopy)); } catch (e) { /* never block the site */ }
       return orig(...items);
     };
     window.dataLayer.__acoShimmed = true;
@@ -613,21 +626,29 @@ Run this script on the product display page (PDP), cart, and confirmation pages 
 ```js
 (() => {
   const dl = window.dataLayer || [];
-  const ecEvents = dl.filter(e => e.ecommerce);
+  // gtag('event', name, params) pushes an Arguments object {0:'event', 1:name, 2:params}.
+  // Normalise those to {event, ecommerce, via:'gtag'} so the rest of the script reads one shape.
+  const isGtagEvent = e => e && typeof e === 'object' && e[0] === 'event' && typeof e[1] === 'string';
+  const norm = dl.map(e => isGtagEvent(e)
+    ? { event: e[1], ecommerce: (e[2] && typeof e[2] === 'object') ? e[2] : {}, via: 'gtag' }
+    : e);
+  const ecEvents = norm.filter(e => e && e.ecommerce && (e.via !== 'gtag' || e.ecommerce.items || e.ecommerce.transaction_id));
 
   if (!ecEvents.length) {
     return { status: 'No ecommerce events found in dataLayer', total: dl.length };
   }
 
-  // Identify schema from first ecommerce event
+  // Identify schema from first ecommerce event. gtag wins if any ecommerce event came through
+  // gtag: the generator must then read the event name and params by index, not e.event / e.ecommerce.
   const firstEc = ecEvents[0].ecommerce;
   let schema = 'unknown';
-  if (firstEc.items) schema = 'ga4';
+  if (ecEvents.some(e => e.via === 'gtag')) schema = 'gtag';
+  else if (firstEc.items) schema = 'ga4';
   else if (firstEc.detail || firstEc.add || firstEc.purchase || firstEc.checkout || firstEc.impressions) schema = 'ua';
 
   // Extract items array based on schema
   function getItems(ec) {
-    if (schema === 'ga4') return ec.items || [];
+    if (schema === 'ga4' || schema === 'gtag') return ec.items || [];
     return ec.detail?.products || ec.add?.products || ec.remove?.products
         || ec.purchase?.products || ec.checkout?.products || ec.items || [];
   }
@@ -664,23 +685,27 @@ Run this script on the product display page (PDP), cart, and confirmation pages 
       sampleFields: Object.keys(getItems(e.ecommerce)[0] || {})
     })),
     sampleItem,           // → shows actual field names (id vs item_id, name vs item_name, etc.)
-    actionField: sampleEc?.purchase?.actionField || sampleEc?.checkout?.actionField || null
+    actionField: sampleEc?.purchase?.actionField || sampleEc?.checkout?.actionField || null,
+    gtagOrder: schema === 'gtag' ? (ecEvents.find(e => e.event === 'purchase')?.ecommerce || null) : null  // transaction_id, value, currency, tax, shipping
   };
 })()
 ```
 
 **Reading the output:**
 
-- `schema` — use this to set `inspection.ecommerceSchema` in the profile (`"ga4"` or `"ua"`)
+- `schema` — use this to set `inspection.ecommerceSchema` in the profile (`"ga4"`, `"ua"` or `"gtag"`). `"gtag"` means the site sends GA4 ecommerce through `gtag('event', '<name>', {items, value, currency, transaction_id, …})`: the dataLayer holds `{0:'event', 1:'<name>', 2:{…}}` with no `event` or `ecommerce` key, and the generator reads the name and the params by index
 - `signalEventMap` — copy directly to `inspection.ecommerceEventMap` (e.g. `{ productView: "productDetailView", addToCart: "addToCart", order: "purchase" }`)
 - `sampleItem` — shows the actual field names on this site: GA4 uses `item_id`/`item_name`, UA uses `id`/`name`. The generator handles both automatically.
 - `actionField` — for UA order signals: contains `id` (orderId), `revenue`, `tax`, `shipping`
+- `gtagOrder` — for gtag order signals: the `purchase` params, with `transaction_id` (orderId), `value`, `currency`, `tax`, `shipping`
 
 **If no ecommerce events appear in the buffer yet** — navigate to a product display page (PDP), wait for the page to fully load, then re-run. If the capture shim was injected before the page fired its own dataLayer push it will appear; if not, read `window.dataLayer` directly (not the capture buffer):
 
 ```js
-(window.dataLayer || []).filter(e => e.ecommerce).map(e => ({
+(window.dataLayer || []).map(e => e && e[0] === 'event' ? {event: e[1], ecommerce: e[2], via: 'gtag'} : e)
+  .filter(e => e && e.ecommerce).map(e => ({
   event: e.event,
+  via: e.via || 'dataLayer',
   keys: Object.keys(e.ecommerce),
   sample: e.ecommerce
 }))
@@ -797,9 +822,9 @@ If a `purchase` event exists, switch `order` to `triggerType: "dataLayer"` with 
 
 ---
 
-## Identification — sign-in and registration only
+## loggedIn — sign-in and registration only
 
-The identification signal captures the user's email at the authentication boundary (sign-in or account registration). It does **not** fire on newsletter/marketing signup forms.
+The loggedIn signal (profile key `identification`) captures the user's email at the authentication boundary (sign-in or account registration). It does **not** fire on newsletter/marketing signup forms.
 
 **Trigger:** `event.type: "change"` on the email input field — fires when the user enters or changes their email address. Email is read directly from `help.webEvent.target.currState.value` in the enhance function.
 
@@ -819,7 +844,7 @@ Before running the capture procedure, confirm:
 
 ### Auto-capture procedure — email field fill (works with or without test credentials)
 
-The identification signal trigger is a `change`/`valueChange` Type 4 event on the email input field. This fires when the user types their email and leaves the field. The skill replicates this by programmatically filling the field with a dummy email and dispatching a `change` event — no form submission, no account creation, no redirect.
+The loggedIn signal trigger is a `change`/`valueChange` Type 4 event on the email input field. This fires when the user types their email and leaves the field. The skill replicates this by programmatically filling the field with a dummy email and dispatching a `change` event — no form submission, no account creation, no redirect.
 
 **If test credentials are available:** use the real test account email (e.g. `test@example.com`).
 **If no credentials available:** generate a disposable dummy email automatically — `aco-test-<timestamp>@mailinator.com`. This is sufficient to configure the signal; the field is never actually submitted.
@@ -933,7 +958,7 @@ Use only when: no sign-in page is accessible, and the site requires registration
 
 ---
 
-### triggers for identification (email field change)
+### triggers for loggedIn (email field change)
 
 Configure using the `target.name` or `target.tlType` confirmed from the captured Type 4:
 
@@ -977,7 +1002,7 @@ Configure using the `target.name` or `target.tlType` confirmed from the captured
 Email is read directly from `help.webEvent.target.currState.value` — no DOM scanning needed. Includes URL guard (auth pages only) and deduplication (won't re-fire if email already stored in sessionStorage):
 
 ```js
-// In identification enhance function:
+// In the loggedIn enhance function:
 
 // 1. Read email from the Type 4 valueChange event
 const rawEmail = (help.webEvent?.target?.currState?.value || '').trim();
@@ -1006,7 +1031,7 @@ return signal;
 
 ---
 
-### Forms and pages to EXCLUDE from identification
+### Forms and pages to EXCLUDE from loggedIn
 
 The URL guard in enhance handles most of these automatically. Explicitly exclude:
 
@@ -1017,4 +1042,4 @@ The URL guard in enhance handles most of these automatically. Explicitly exclude
 - Search forms
 - Profile update / account settings pages (email change, not authentication)
 
-Identification fires only when the user enters their email on a genuine sign-in or registration page.
+loggedIn fires only when the user enters their email on a genuine sign-in or registration page.

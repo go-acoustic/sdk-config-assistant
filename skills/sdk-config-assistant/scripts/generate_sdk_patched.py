@@ -19,8 +19,12 @@ import argparse
 import hashlib
 import json
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import time
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -51,7 +55,7 @@ SIGNAL_KEY_MAP: dict[str, str] = {
     "addToCart": "addToCart",
     "order": "order",
     "onSiteSearch": "onSiteSearch",
-    "identification": "loggedIn",
+    "identification": "loggedIn",  # stored profile key for the loggedIn signal (identification is deprecated)
     "richMediaInteraction": "richMediaInteraction",
     "formSubmit": "formSubmit",
 }
@@ -243,8 +247,37 @@ def _source_expr(source: dict[str, Any]) -> str | None:
     if t == "urlSlug":        return "location.pathname.split('/').filter(Boolean).pop()||null"
     if t == "sessionStorage": return f"sessionStorage.getItem({key!r})"
     if t == "localStorage":   return f"localStorage.getItem({key!r})"
+    if t == "windowGlobal":   return _window_global_expr(path)
     if t == "fallback":       return repr(str(val))
     return None
+
+
+_JS_IDENT_RE = re.compile(r"^[A-Za-z_$][A-Za-z0-9_$]*$")
+
+
+def _window_global_expr(path: str) -> str | None:
+    """
+    JS expression reading a dotted path off window, e.g. "universal_variable.product.id"
+    → window.universal_variable?.product?.id. A leading "window." is optional.
+    Wrapped in try/catch so a missing global, or a getter that throws, yields undefined.
+    Each part must be a JS identifier or an array index; anything else returns None
+    (the field becomes a TODO) so profile text can never inject code.
+    """
+    parts = [p for p in path.strip().split(".") if p != ""]
+    if parts and parts[0] == "window":
+        parts = parts[1:]
+    if not parts:
+        return None
+    accessor = "window"
+    for part in parts:
+        if part.isdigit():
+            accessor += f"?.[{part}]"
+        elif _JS_IDENT_RE.match(part):
+            accessor += f"?.{part}"
+        else:
+            print(f"[ACO] WARNING: windowGlobal path {path!r} has an invalid part {part!r} — field left as TODO", file=sys.stderr)
+            return None
+    return f"(function(){{try{{return {accessor};}}catch(e){{return undefined;}}}})()"
 
 
 def _field_lines(field_specs: dict[str, Any]) -> list[str]:
@@ -298,9 +331,15 @@ def _ecommerce_items_js(signal_name: str, schema: str, custom_path: str) -> tupl
     UA   : ecommerce.detail.products[] / ecommerce.add.products[] / ecommerce.purchase.products[]
            + ecommerce.purchase.actionField for order
     custom: ecommerce.<custom_path>[]
+    gtag : GA4 via gtag('event', name, params). The dlListener normaliser turns the push
+           into {event: name, ecommerce: params}, so `ec` is the params object (index 2)
     auto : tries GA4 then UA paths — use when schema not yet confirmed
     """
-    if schema == "ga4":
+    if schema == "gtag":
+        items = "ec?.items || []"
+        action = ("{ id: ec?.transaction_id, revenue: ec?.value, currency: ec?.currency, "
+                  "tax: ec?.tax, shipping: ec?.shipping }")
+    elif schema == "ga4":
         items = "ec?.items || []"
         action = "{ id: ec?.transaction_id, revenue: ec?.value, currency: ec?.currency }"
     elif schema == "ua":
@@ -334,6 +373,27 @@ def _ecommerce_items_js(signal_name: str, schema: str, custom_path: str) -> tupl
     return items, action
 
 
+_DEFAULT_RESULT_COUNT_SELECTORS = "[data-result-count],[data-total-results],[data-count]"
+
+
+def _result_count_from_dom_lines(selector: str, target: str = "signal.numberOfResults") -> list[str]:
+    """
+    JS lines that read the search result count from the page into `target`.
+    `selector` (signals.onSiteSearch.resultCountSelector) is tried first, then the
+    default data-attribute selectors. The count comes from a data-result-count /
+    data-total-results / data-count attribute if present, otherwise from the element's
+    text, taking the first number: "1,234 Products" → 1234, "0 results" → 0.
+    """
+    return [
+        f"    const _countEl = document.querySelector({json.dumps(selector)}) || document.querySelector({json.dumps(_DEFAULT_RESULT_COUNT_SELECTORS)});",
+        "    const _countRaw = _countEl",
+        "        ? (_countEl.dataset.resultCount || _countEl.dataset.totalResults || _countEl.dataset.count || _countEl.textContent || '')",
+        "        : '';",
+        "    const _countMatch = String(_countRaw).match(/\\d{1,3}(?:[,.\\s\\u00a0]\\d{3})+(?!\\d)|\\d+/);",
+        f"    {target} = _countMatch ? parseInt(_countMatch[0].replace(/\\D/g, ''), 10) : null;",
+    ]
+
+
 def _enhance_from_web_event(signal_name: str, fields: dict[str, Any], profile: dict[str, Any]) -> str:
     """
     Generate an enhance function that reads from help.webEvent (dataLayer push).
@@ -359,8 +419,16 @@ def _enhance_from_web_event(signal_name: str, fields: dict[str, Any], profile: d
 
     if signal_name in ("addToCart", "productView", "productConfiguration", "order"):
         items_expr, action_expr = _ecommerce_items_js(signal_name, schema, custom_path)
+        if schema == "gtag":
+            lines += [
+                "    // gtag('event', name, params): the dlListener normaliser sends {event: name, ecommerce: params}.",
+                "    // Index 2 is read too, in case a push reaches here without being normalised.",
+                "    const _gtagData = help.webEvent?.customEvent?.data || {};",
+                "    const ec = _gtagData.ecommerce || _gtagData[2] || {};",
+            ]
+        else:
+            lines.append("    const ec = help.webEvent?.customEvent?.data?.ecommerce;")
         lines += [
-            "    const ec = help.webEvent?.customEvent?.data?.ecommerce;",
             f"    const items = {items_expr};",
             "    const item = items[0] || {};",
             f"    const actionField = {action_expr};",
@@ -428,7 +496,10 @@ def _enhance_from_web_event(signal_name: str, fields: dict[str, Any], profile: d
                 ]
     elif signal_name == "identification":
         lines += [
-            "    const dlData = help.webEvent?.customEvent?.data;",
+            ("    const dlData = help.webEvent?.customEvent?.data?.ecommerce || help.webEvent?.customEvent?.data?.[2]"
+             " || help.webEvent?.customEvent?.data; // gtag: event params"
+             if schema == "gtag" else
+             "    const dlData = help.webEvent?.customEvent?.data;"),
             "    const dlEmail = dlData?.email || dlData?.user_email || dlData?.userEmail || null;",
             "    const loginMethod = dlData?.method || dlData?.loginMethod || 'email';",
             "    if (dlEmail && /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(dlEmail)) {",
@@ -451,7 +522,10 @@ def _enhance_from_web_event(signal_name: str, fields: dict[str, Any], profile: d
         search_param = profile.get("settings", {}).get("searchParameter", "q")
         lines += [
             "    // Read from dlListener data first; fall back to URL search param",
-            "    const dlData = help.webEvent?.customEvent?.data || {};",
+            ("    const dlData = help.webEvent?.customEvent?.data?.ecommerce || help.webEvent?.customEvent?.data?.[2]"
+             " || help.webEvent?.customEvent?.data || {}; // gtag: event params"
+             if schema == "gtag" else
+             "    const dlData = help.webEvent?.customEvent?.data || {};"),
             "    // Try common field name patterns across different dataLayer implementations",
             "    const dlSearchTerm = dlData?.search_keyword || dlData?.searchTerm",
             "        || dlData?.query || dlData?.search_term || dlData?.term || null;",
@@ -460,6 +534,13 @@ def _enhance_from_web_event(signal_name: str, fields: dict[str, Any], profile: d
             "    const dlCount = dlData?.total_number_of_items ?? dlData?.numberOfResults",
             "        ?? dlData?.resultCount ?? dlData?.total_results ?? null;",
             "    signal.numberOfResults = dlCount !== null ? Number(dlCount) : null;",
+        ]
+        count_sel = profile.get("signals", {}).get("onSiteSearch", {}).get("resultCountSelector", "")
+        if count_sel:
+            lines.append("    if (signal.numberOfResults === null) {")
+            lines += ["    " + ln for ln in _result_count_from_dom_lines(count_sel)]
+            lines.append("    }")
+        lines += [
             "    signal.effect = signal.numberOfResults === 0 ? 'negative' : 'positive';",
         ]
     else:
@@ -472,6 +553,41 @@ def _enhance_from_web_event(signal_name: str, fields: dict[str, Any], profile: d
     return "\n".join(lines)
 
 
+def _clicked_element_match_lines(target_sel: str) -> list[str]:
+    """
+    JS lines that resolve the clicked element from the SDK's Type 4 webEvent and stop
+    the signal unless it is, or sits inside, an element matching `target_sel`.
+
+    help.webEvent.target is a description of the element, not the element itself:
+    target.id is an HTML id (idType -1), an SDK XPath (idType -2, resolved with
+    help.getNodeFromXpath) or "attr=value" (idType -3). Matching on the clicked element
+    (with closest(), so a click on a span inside the button counts) stops a
+    click-triggered signal firing on every click on the page. If the element cannot be
+    resolved the signal is not sent.
+    """
+    sel = json.dumps(target_sel)
+    return [
+        f"    // Only the clicked element counts: it must match {sel} or sit inside one.",
+        "    const _clicked = help.webEvent?.target || {};",
+        "    let _clickedEl = null;",
+        "    try {",
+        "        if (_clicked.idType === -1 || _clicked.idType === 'HTML_ID') {",
+        "            _clickedEl = document.getElementById(_clicked.id);",
+        "        } else if (_clicked.idType === -2 || _clicked.idType === 'XPATH') {",
+        "            _clickedEl = help.getNodeFromXpath(_clicked.id);",
+        "        } else if (_clicked.idType === -3 || _clicked.idType === 'ATTRIBUTE_ID') {",
+        "            const _eq = String(_clicked.id).indexOf('=');",
+        "            if (_eq > 0) {",
+        "                _clickedEl = document.querySelector('[' + String(_clicked.id).slice(0, _eq) + '=\"'",
+        "                    + CSS.escape(String(_clicked.id).slice(_eq + 1)) + '\"]');",
+        "            }",
+        "        }",
+        "    } catch (e) { _clickedEl = null; }",
+        f"    const target = _clickedEl && _clickedEl.closest ? _clickedEl.closest({sel}) : null;",
+        "    if (!target) return false; // not a click on the configured element",
+    ]
+
+
 def _enhance_from_click(signal_name: str, click_info: dict[str, Any], fields: dict[str, Any]) -> str:
     """
     Generate an enhance function for a click-triggered signal (type 4 fallback).
@@ -481,8 +597,7 @@ def _enhance_from_click(signal_name: str, click_info: dict[str, Any], fields: di
     if click_info:
         target_sel = click_info.get("targetSelector", "")
         if target_sel:
-            lines.append(f"    const target = document.querySelector({target_sel!r});")
-            lines.append("    if (!target) return false;")
+            lines += _clicked_element_match_lines(target_sel)
     field_lines = _field_lines(fields)
     lines += field_lines if field_lines else ["    // TODO: extract signal fields from DOM"]
     lines += [
@@ -578,7 +693,7 @@ def _inject_audience_signal(js: str, profile: dict[str, Any]) -> str:
     the typed value, and stores it via help.store("audience", {Email: ...}).
     It always returns false — it is NOT an Acoustic Connect signal.
 
-    Injected automatically whenever identification is enabled. Uses the most
+    Injected automatically whenever the loggedIn signal (profile key `identification`) is enabled. Uses the most
     specific selector available: target.id if an id was confirmed, else target.name.
     """
     identification = profile.get("signals", {}).get("identification", {})
@@ -597,14 +712,14 @@ def _inject_audience_signal(js: str, profile: dict[str, Any]) -> str:
     elif name_m:
         trig_key, trig_val = "target.name", name_m.group(1)
     else:
-        print("[ACO] WARNING: identification selector unclear — audience signal not injected", file=sys.stderr)
+        print("[ACO] WARNING: loggedIn (profile key identification) selector unclear — audience signal not injected", file=sys.stderr)
         return js
 
     audience_block = (
         "\n"
         "            // ---------------------------------------------------------------\n"
-        "            // Audience utility signal — injected automatically when identification\n"
-        "            // is configured. NOT an Acoustic Connect signal (always returns false).\n"
+        "            // Audience utility signal — injected automatically when the loggedIn\n"
+        "            // signal is configured. NOT an Acoustic Connect signal (always returns false).\n"
         "            // Captures the email address typed into the identified form field and\n"
         "            // stores it in sessionStorage. Other signals read from sessionStorage\n"
         "            // to populate their audience object (help.retrieve(\'audience\') || {}).\n"
@@ -634,14 +749,19 @@ def _inject_audience_signal(js: str, profile: dict[str, Any]) -> str:
         print("[ACO] WARNING: could not find cfg.signals close — audience signal not injected", file=sys.stderr)
         return js
 
-    return js[:idx] + audience_block + js[idx:]
+    # The block is appended after the last signal, so that signal needs a comma
+    # after its closing brace. Add one unless the signals object is empty or the
+    # last signal already ends with a trailing comma (a doubled comma is a syntax error).
+    head = js[:idx].rstrip()
+    sep = "" if head.endswith((",", "{")) else ","
+    return head + sep + audience_block + js[idx:]
 
 
 def _update_privacy_targets(js: str, profile: dict[str, Any]) -> str:
     """
     Add the identified email field selectors to config.services.message.privacy targets.
 
-    When identification is configured, the specific email field selectors
+    When the loggedIn signal (profile key `identification`) is configured, the email field selectors
     (e.g. input#Email, [name='Email']) are added to the exclude:true/maskType:2
     privacy rule so the field is captured without masking.
     """
@@ -669,8 +789,44 @@ def _update_privacy_targets(js: str, profile: dict[str, Any]) -> str:
         return js
 
     extra = "".join(f"\n                {t}," for t in new_targets)
-    comment = "\n                // Identified email field — captured without masking (identification signal):"
+    comment = "\n                // Identified email field — captured without masking (loggedIn signal):"
     return js.replace(marker, comment + extra + "\n                " + marker, 1)
+
+
+# gtag('event', name, params) pushes an Arguments object {0:'event', 1:name, 2:params} into
+# the dataLayer. The base dlListener only forwards pushes that have an `event` key, so
+# without this every gtag push is dropped. Injected only for ecommerceSchema "gtag".
+_GTAG_NORMALISER_SRC = """\
+function normaliseGtagPush(arg) {
+            // gtag('event', name, params) pushes an Arguments object (a plain array in some
+            // tag setups): {0: 'event', 1: name, 2: params}. Reshape it to {event, ecommerce}
+            // so the allow-list, the customEvent.data.event trigger and enhance can read it.
+            try {
+                if (arg && typeof arg === "object" && arg.event === undefined
+                        && arg[0] === "event" && typeof arg[1] === "string") {
+                    return { event: arg[1], ecommerce: (arg[2] && typeof arg[2] === "object") ? arg[2] : {}, gtag: true };
+                }
+            } catch (e) {}
+            return arg;
+        }
+
+        """
+
+
+def _inject_gtag_normaliser(js: str) -> str:
+    """Make the base dlListener forward gtag pushes, live and replayed, as {event, ecommerce}."""
+    listener_anchor = "function dlListener(arg) {"
+    replay_anchor = "window.__tempDataLayer.forEach((oldEvent) => {"
+    if listener_anchor not in js or replay_anchor not in js:
+        print("[ACO] WARNING: dlListener not found in base JS — gtag pushes will not be forwarded", file=sys.stderr)
+        return js
+    js = js.replace(
+        listener_anchor,
+        _GTAG_NORMALISER_SRC + listener_anchor + "\n            arg = normaliseGtagPush(arg);",
+        1,
+    )
+    js = js.replace(replay_anchor, "window.__tempDataLayer.map(normaliseGtagPush).forEach((oldEvent) => {", 1)
+    return js
 
 
 def configure_init_log_signal(base_js: str, profile: dict[str, Any]) -> str:
@@ -689,8 +845,9 @@ def configure_init_log_signal(base_js: str, profile: dict[str, Any]) -> str:
     # --- Top-level cfg flags ---
     is_test = mode == "test"
     js = re.sub(r"(fakeSignals\s*:\s*)(true|false)", rf"\g<1>{'true' if is_test else 'false'}", js)
-    # Always enable logging in test mode so console output is visible
-    js = re.sub(r"(eventLog\s*:\s*)(true|false)", rf"\g<1>{'true' if is_test else 'false'}", js)
+    # eventLog is off in both modes (SKILL.md logging flag guardrail): it prints every raw
+    # webEvent and floods the console. signalsLog and errorLog give the test-mode output.
+    js = re.sub(r"(eventLog\s*:\s*)(true|false)", r"\g<1>false", js)
     js = re.sub(r"(signalsLog\s*:\s*)(true|false)", r"\g<1>true", js)
     # errorLog: on while testing, off in production (see SKILL.md logging flag guardrail)
     js = re.sub(r"(errorLog\s*:\s*)(true|false)", rf"\g<1>{'true' if is_test else 'false'}", js)
@@ -717,6 +874,8 @@ def configure_init_log_signal(base_js: str, profile: dict[str, Any]) -> str:
     )
     if has_dl_signals and dl_available:
         js = js.replace('// "dlListener"', '"dlListener"', 1)
+        if inspection.get("ecommerceSchema") == "gtag":
+            js = _inject_gtag_normaliser(js)
 
     # --- Per-signal configuration ---
     for profile_key, cfg_key in SIGNAL_KEY_MAP.items():
@@ -790,14 +949,21 @@ def configure_init_log_signal(base_js: str, profile: dict[str, Any]) -> str:
             enhance_body = _enhance_from_click(profile_key, click_info, fields)
         elif profile_key == "onSiteSearch":
             search_param = profile.get("settings", {}).get("searchParameter", "q")
+            count_sel = sig_def.get("resultCountSelector", "")
+            if count_sel:
+                count_lines = _result_count_from_dom_lines(count_sel)
+            else:
+                count_lines = [
+                    "    const resultsEl = document.querySelector('[data-result-count],[data-total-results],[data-count]');",
+                    "    signal.numberOfResults = resultsEl",
+                    "        ? parseInt(resultsEl.dataset.resultCount || resultsEl.dataset.totalResults || resultsEl.dataset.count || 0)",
+                    "        : null;",
+                ]
             enhance_body = "\n".join([
                 "    // URL-only fallback (no dataLayer) — used when triggerType is load/click",
                 f"    signal.searchTerm = (new URLSearchParams(location.search)).get({search_param!r}) || null;",
                 "    if (!signal.searchTerm) return false; // required — only fires on search result pages",
-                "    const resultsEl = document.querySelector('[data-result-count],[data-total-results],[data-count]');",
-                "    signal.numberOfResults = resultsEl",
-                "        ? parseInt(resultsEl.dataset.resultCount || resultsEl.dataset.totalResults || resultsEl.dataset.count || 0)",
-                "        : null;",
+                *count_lines,
                 "    signal.effect = signal.numberOfResults === 0 ? 'negative' : 'positive';",
                 "    signal.audience = help.retrieve('audience') || {};",
                 "    return signal;",
@@ -869,6 +1035,16 @@ def build_full_sdk(configured_init_log_signal: str, profile: dict[str, Any]) -> 
 # Tampermonkey userscript
 # ---------------------------------------------------------------------------
 
+def file_url(abs_path: str) -> str:
+    """
+    file:/// URL for an absolute path, percent-encoded so a folder name with spaces
+    (the default "Acoustic SDK Configs" folder) or other reserved characters still
+    loads. Backslashes become slashes and a Windows drive colon is kept.
+    """
+    path = abs_path.replace("\\", "/").lstrip("/")
+    return "file:///" + urllib.parse.quote(path, safe="/:")
+
+
 def build_tampermonkey(profile: dict[str, Any], bundle_filename: str, bundle_abs_path: str) -> str:
     """
     Build a lightweight Tampermonkey userscript that @require-loads the SDK Config
@@ -895,7 +1071,8 @@ def build_tampermonkey(profile: dict[str, Any], bundle_filename: str, bundle_abs
 
     # Tampermonkey requires file:// URLs with triple slash on Mac/Linux
     # and file:/// on Windows — file:/// works on all platforms.
-    require_url = "file:///" + bundle_abs_path.replace("\\", "/").lstrip("/")
+    require_url = file_url(bundle_abs_path)
+    allow_dir = file_url(bundle_abs_path.replace("\\", "/").rsplit("/", 1)[0] + "/")
 
     return dedent(f"""\
         // ==UserScript==
@@ -916,7 +1093,7 @@ def build_tampermonkey(profile: dict[str, Any], bundle_filename: str, bundle_abs
         // HOW TO USE:
         //   1. Install Tampermonkey in Chrome (tampermonkey.net)
         //   2. In Tampermonkey Settings → Security, add the absolute path of your output
-        //      folder to "Allowlist for @require" — e.g.:  file://{bundle_abs_path[:bundle_abs_path.rfind('/')+1]}*
+        //      folder to "Allowlist for @require" — e.g.:  {allow_dir}*
         //      (Without this, Tampermonkey blocks local file:// @require for security.)
         //   3. Tampermonkey dashboard → + → paste this file content → Save
         //      OR: Utilities → Import from file → select this .user.js file
@@ -928,7 +1105,9 @@ def build_tampermonkey(profile: dict[str, Any], bundle_filename: str, bundle_abs
         //   Type 4  = Interaction (click, change) — inspect target attributes
         //   Type 5  = Signal fired — expand payload to verify required fields
         //   signalsLog:true shows every emitted signal payload
-        //   eventLog:true   shows every SDK event processed
+        //   eventLog:false  in test and production. Raw Type 2/4 events print only with
+        //                   eventLog:true: set it in your local copy while hunting a trigger,
+        //                   and never hand over a config with it on.
     """)
 
 
@@ -984,7 +1163,9 @@ def review_markdown(profile: dict[str, Any], warnings: list[str], d_slug: str, b
         "",
         "## Reading the console",
         "",
-        "With `eventLog: true` and `signalsLog: true` active in test mode, look for:",
+        "Test mode sets `signalsLog: true` and `eventLog: false`, so signals and errors print but raw",
+        "Type 2 and Type 4 events don't. To see those while hunting a trigger, set `eventLog: true` in",
+        "your local copy only (never in a config you hand over), then look for:",
         "",
         "| Console type | What it means | What to do |",
         "|---|---|---|",
@@ -1136,6 +1317,13 @@ def main() -> int:
         print(f"[ACO] ERROR: Config contains {len(todo_lines)} unresolved TODO line(s): {todo_lines}", file=sys.stderr)
         print("[ACO] Fix: add field sources to the profile signals, then regenerate.", file=sys.stderr)
         sys.exit(2)  # exit code 2 = TODOs present
+    # --- Syntax hard-block: a bundle that doesn't parse breaks every signal on the site ---
+    syntax_error = check_js_syntax(full_sdk)
+    if syntax_error:
+        print("[ACO] ERROR: generated SDK Config fails `node --check`:", file=sys.stderr)
+        print(syntax_error, file=sys.stderr)
+        print("[ACO] This is a generator defect, not a profile problem: report it with the profile.", file=sys.stderr)
+        sys.exit(3)  # exit code 3 = generated JavaScript does not parse
     bundle_path.write_text(full_sdk, encoding="utf-8")
     tm_path.write_text(tampermonkey, encoding="utf-8")
     review_path.write_text(review_markdown(profile, warnings, d_slug, bundle_name), encoding="utf-8")
@@ -1155,6 +1343,27 @@ def main() -> int:
     return 0
 
 
+def check_js_syntax(js: str) -> str | None:
+    """
+    Parse the generated SDK Config with `node --check` and return node's error text,
+    or None when it parses. When node isn't installed, warn on stderr and return None:
+    the check is a safety net, and the skill still runs where node is missing.
+    """
+    node = shutil.which("node")
+    if not node:
+        print("[ACO] WARNING: node not found — generated SDK Config was not syntax-checked", file=sys.stderr)
+        return None
+    with tempfile.TemporaryDirectory() as tmp:
+        js_path = Path(tmp) / "sdk-config-check.js"
+        js_path.write_text(js, encoding="utf-8")
+        try:
+            out = subprocess.run([node, "--check", str(js_path)], capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.SubprocessError) as error:
+            print(f"[ACO] WARNING: node --check could not run ({error}) — not syntax-checked", file=sys.stderr)
+            return None
+    return None if out.returncode == 0 else (out.stderr or out.stdout).strip()
+
+
 def _next_steps(profile: dict[str, Any], bundle_name: str = "") -> list[str]:
     inspection = profile.get("inspection", {})
     rnd = inspection.get("round", 0)
@@ -1168,7 +1377,7 @@ def _next_steps(profile: dict[str, Any], bundle_name: str = "") -> list[str]:
     if rnd == 0:
         steps += [
             "Visit: homepage, product page, cart, checkout, order confirmation, search",
-            "In DevTools Console: perform add-to-cart, search, checkout — note [ACO] type 4 and type 5 dlListener events",
+            "In DevTools Console: perform add-to-cart, search, checkout — note [ACO] type 4 and type 5 dlListener events (raw events print only with eventLog: true, set in your local copy)",
             "Report back: which dataLayer events fired? (or 'no dataLayer' if none seen)",
         ]
     elif dl is True and not dl_events:
@@ -1185,7 +1394,7 @@ def _next_steps(profile: dict[str, Any], bundle_name: str = "") -> list[str]:
         ]
     elif dl is False:
         steps += [
-            "Look at [ACO] type 4 events in console for each key interaction",
+            "Look at [ACO] type 4 events in console for each key interaction (set eventLog: true in your local copy to print them)",
             "Copy target.id or target.attributes from type 4 output for each signal",
             "Update each signal's clickInfo in the profile and regenerate",
         ]

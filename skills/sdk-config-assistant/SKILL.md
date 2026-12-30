@@ -1,6 +1,6 @@
 ---
 name: sdk-config-assistant
-description: Inspect live customer websites with an available browser automation tool and generate safe, review-ready Acoustic Tealeaf/Connect JavaScript signal configurations and reusable customer mapping JSON. Use for new customer SDK Config onboarding, auditing or updating initLogSignal(), mapping page/product/cart/order/form/search/media signals, inspecting runtime DOM/dataLayer/network state, validating payloads, or producing implementation and test plans. Only supported in Claude Cowork (for now).
+description: Inspect live customer websites with an available browser automation tool and generate safe, review-ready Acoustic Tealeaf/Connect JavaScript signal configurations and reusable customer mapping JSON. Use for new customer SDK Config onboarding, auditing or updating initLogSignal(), mapping page/product/cart/order/form/search/media signals, inspecting runtime DOM/dataLayer/network state, validating payloads, or producing implementation and test plans. Runs in Claude Cowork and in Claude Code (Code tab of Claude Desktop, VS Code, JetBrains or a terminal) with Claude in Chrome.
 ---
 
 # SDK-config-assistant
@@ -109,7 +109,7 @@ In both cases apply the fallback below by widget category. A missing tool is not
 - **Category 1 — Info/status widgets** (no user input required): `tier_summary`, `inspection_complete`, `signals_configured`, `sdk_upload_progress`, `uploading_feedback`, `handoff_complete`
   → Output a concise plain-text summary (≤5 lines) in chat. No customer response needed. Continue immediately.
 
-- **Category 2 — Binary/option choice widgets**: `signal_retest_bundle` (single button: fall back to plain text and continue to SI-I), `credentials_login_gate`, `blocker_login_required`, `blocker_step_failed`, `upload_login_gate`, `session_expired_gate`, `org_confirmation`, `deployment_choice`, `deployment_choice_cms`, `deployment_instructions`, `intake_step1c_credentials`, `deployment`, `session_complete`, `feedback_saved`, `handoff_confirm`, `handoff_destination_exists`
+- **Category 2 — Binary/option choice widgets**: `signal_retest_bundle` (single button: fall back to plain text and continue to SI-I), `existing_sdk_found`, `credentials_login_gate`, `blocker_login_required`, `blocker_step_failed`, `upload_login_gate`, `session_expired_gate`, `org_confirmation`, `deployment_choice`, `deployment_choice_cms`, `deployment_instructions`, `intake_step1c_credentials`, `deployment`, `session_complete`, `feedback_saved`, `handoff_confirm`, `handoff_destination_exists`
   → Use `AskUserQuestion` with the exact same options as the widget. Never use plain chat text for a decision point.
 
 - **Category 3a — Multi-signal validation / retest matrix**: `signal_validation_matrix`, `signal_retest_matrix`
@@ -174,7 +174,7 @@ This skill executes two kinds of mechanical work: (1) navigating live pages and 
   - Any sentence that describes what was just seen, what just happened, or what is about to happen ← FORBIDDEN
   - The ONLY permitted output between consecutive tool calls is a single plain status line immediately before the next tool call (e.g. "Navigating to Sign-in page."). If no status line is needed, emit nothing.
 - Post-tool prose is only permitted when a step explicitly requires surfacing a validation error or unresolvable blocker to the user.
-- **Three documented exceptions, all in the Pre-step:** its opening line (said before the storage check, so the very first thing the user sees explains itself), its `workspace_required` fallback text (said when the widget renderer is unavailable), and the folder-layout notice (said only when `migrate_layout.py` moved something). All are verbatim scripts in this skill, not narration — say them in full or not at all. A blocker the user has to clear is never reported as a bare status line.
+- **Four documented exceptions, all in the Pre-step:** its opening line (said before the storage check, so the very first thing the user sees explains itself), its `workspace_required` fallback text (said when the widget renderer is unavailable), the Claude Code folder line (said once in Code, naming the folder in use), and the folder-layout notice (said only when `migrate_layout.py` moved something). All are verbatim scripts in this skill, not narration — say them in full or not at all. A blocker the user has to clear is never reported as a bare status line.
 - Note: `show_widget` elicit form submissions appear in chat as a user message containing the submitted field values — this is platform behavior and cannot be suppressed. It is not skill commentary.
 
 **No session-resume defect recap (HARD STOP):** When resuming from a compacted session or a conversation summary, never open with a description of prior skill defects — e.g. "Two skill defects in my previous run:", "In the last session I violated:", or any sentence recapping prior mistakes before the first tool call. Resume immediately at the next defined step with zero preamble. Prior run issues belong in `inspection.findings[]`, not in chat.
@@ -223,6 +223,24 @@ This order is **authoritative**. No later widget definition, step, or routing in
 
 ---
 
+## Running in Claude Code
+
+This skill was written for Claude Cowork and names Cowork's tools. In Claude Code it runs the same steps, with these substitutions. Everything else, including every gate, widget and guardrail, is unchanged.
+
+| Where this skill says | In Claude Code use |
+|---|---|
+| The folder added to the session (`/sessions/<id>/mnt`) | `scripts/storage_root.py`: `Acoustic SDK Configs` in the user's Documents folder, or `SDK_CONFIG_ROOT` (Pre-step) |
+| `mcp__cowork__present_files` | `SendUserFile` with the same files (`display: "attach"`). The rules on what may be presented don't change: the profile JSON and the handoff copies are never sent |
+| `mcp__cowork__read_widget_context` | Nothing to call: a widget's `sendPrompt` arrives as the next user message. Parse it from there |
+| `'/root/.claude/skills/sdk-config-assistant/scripts'` in a snippet's `sys.path` line | Leave it: it is Cowork's install path, and `'scripts'` comes first, so Code imports the skill's own `scripts/storage_root.py` |
+| `mcp__Claude_in_Chrome__<tool>` | `mcp__claude-in-chrome__<tool>` (the same tool, lower-case server name). Load them with one `ToolSearch` before the Chrome pre-flight; `list_connected_browsers` is among them. Use Claude in Chrome, not the app's built-in browser: the user is signed in to Acoustic Connect there |
+
+**Run every command from this skill's base directory.** Its snippets use relative paths (`scripts/…`, `assets/…`, `docs/…`), and Claude Code resets the shell's working directory between calls when it is outside the session's folders. So start each Bash call with `cd "<this skill's base directory>" &&`.
+
+**A widget is the question. Don't ask it again in chat** (Will, 2026-12-07: *"Only show the form, i think the skill needs the form to be filled in"*). After rendering a widget that waits for input, end the turn there: no chat line repeating its question, no `AskUserQuestion` for the same choice, and no question or answer buttons in the app's end-of-turn box (Claude Code's `wrap_up`; give it a recap only, saying the run waits for the form). The answer arrives as the widget's `sendPrompt` message. The Widget fallback protocol still applies when `show_widget` is unavailable.
+
+**Close the Chrome tabs you opened** when the run ends, unless one is waiting for the user (a sign-in, for example).
+
 ## Pre-step: Ensure persistent profile storage
 
 **Run this before Step 0, every time the skill starts.**
@@ -234,24 +252,22 @@ This order is **authoritative**. No later widget definition, step, or routing in
 Then check whether a folder has been added to the session context — a real folder on the user's computer, not just the ephemeral sandbox. A folder added to a Project's context is available to every session in that Project, so it shows up here the same way. Run:
 
 ```bash
-python3 -c "
-import glob
-# Detect the mount root, NOT the profiles directory inside it. Confirmed on Claude
-# Desktop 2026-09: with no folder added, /sessions does not exist at all (both
-# /sessions/*/mnt and /sessions/* glob empty); adding one creates /sessions/<id>/mnt
-# and the folder's contents appear directly beneath it. Testing for the profiles
-# subdirectory instead would report 'not_connected' for a newly added empty folder,
-# leaving the gate unsatisfiable until the user happened to create the directory by hand.
-mnt = glob.glob('/sessions/*/mnt')
-print('connected' if mnt else 'not_connected')
-"
+python3 scripts/storage_root.py --check
 ```
+
+It prints `<status>|<surface>|<folder>`. Read only the status, `connected` or `not_connected`, to decide what happens next. `scripts/storage_root.py` finds the folder in this order:
+
+- **Cowork:** the folder added to the session, which appears at `/sessions/<id>/mnt`. With no folder added, `/sessions` does not exist at all (confirmed on Claude Desktop 2026-09). The check tests the mount itself, never the profiles directory inside it, so a newly added empty folder counts as connected.
+- **Claude Code** (the Code tab of Claude Desktop, VS Code, JetBrains or a terminal, on macOS or Windows): Code has no "add a folder" step, so the skill uses `Acoustic SDK Configs` in the user's Documents folder and creates it if it is missing. The folder sits outside any git repository, so customer data can't be committed by accident. This check therefore always prints `connected` in Code.
+- **`SDK_CONFIG_ROOT`**, when set in the environment, overrides both. A Code user on Linux, or anyone who wants another folder, sets it.
+
+**Claude Code only — say this once, verbatim, when the surface is `code` or `custom`**, with the third field as `<folder>`: *"Profiles and generated files will be saved in `<folder>` on this computer."* In Code that path is real on the user's machine, so naming it is correct (contrast Cowork, where `/sessions/...` is never shown).
 
 **If a folder IS available** (`connected`): first bring the folder up to the current layout, then create `sdk-config-assistant/profiles/` inside it if it is not already there. A first run against a newly added folder is the normal case, so an empty folder is expected here — not an error:
 
 ```bash
-python3 scripts/migrate_layout.py "$(ls -d /sessions/*/mnt | head -1)"
-mkdir -p /sessions/*/mnt/sdk-config-assistant/profiles/
+python3 scripts/migrate_layout.py "$(python3 scripts/storage_root.py)"
+mkdir -p "$(python3 scripts/storage_root.py)/sdk-config-assistant/profiles/"
 ```
 
 **Folder layout.** Everything these skills write sits under the added folder, one subfolder per skill, and every site folder is named after the site's production hostname exactly as the handoff computes it (`host` in E-3: lower case, scheme, path and port removed, `www.` kept):
@@ -348,7 +364,7 @@ When `sendPrompt` fires `'Folder added — continue'`: re-run the bash check. If
 
 Then `AskUserQuestion` with exactly these three options — this keeps the gate click-only, and gives the user a way out that isn't a dead end:
 
-- **"I've added a folder — check again"** → re-run the bash check. If a folder is now available, proceed to Step 0. If not, say which path was checked (`/sessions/*/mnt/`), then re-present this question.
+- **"I've added a folder — check again"** → re-run the bash check. If a folder is now available, proceed to Step 0. If not, say which path was checked (`/sessions/*/mnt/` in Cowork), then re-present this question.
 - **"Explain that again"** → re-output the text above verbatim, then re-present this question.
 - **"Stop for now"** → end the run cleanly: confirm that nothing was saved and that the skill can be started again once a folder is available. Do not proceed to Step 0, and do not start inspecting a site.
 
@@ -369,7 +385,7 @@ Use `AskUserQuestion` with exactly two options:
 
 Set `mode = "new"` if the user selects "New domain", `mode = "existing"` if "Modifying an existing customer SDK Config".
 
-Read the result via `mcp__cowork__read_widget_context`.
+Read the result via `mcp__cowork__read_widget_context` (in Claude Code it arrives as the next user message; see "Running in Claude Code").
 
 ---
 
@@ -388,7 +404,7 @@ After SDK Config generation and upload are complete, **persist the website profi
 **Step 0a — Scan for saved profiles.**
 
 ```bash
-ls /sessions/*/mnt/sdk-config-assistant/profiles/*.json 2>/dev/null | grep -v '\.analytics\.json$' || echo "NO_PROFILES"
+ls "$(python3 scripts/storage_root.py)"/sdk-config-assistant/profiles/*.json 2>/dev/null | grep -v '\.analytics\.json$' || echo "NO_PROFILES"
 ```
 
 If `NO_PROFILES` or the directory doesn't exist: show the `no_profiles_found` widget using `mcp__visualize__show_widget` (title: `no_profiles_found`, loading: `"Checking profiles…"`). Do not output prose.
@@ -432,7 +448,9 @@ If profiles exist, read each one's `customer.name` and `customer.productionDomai
 python3 -c "
 import json, glob, pathlib
 # Use glob to find the profiles dir regardless of session name
-dirs = glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+dirs = glob.glob(MNT + '/sdk-config-assistant/profiles')
 if not dirs:
     print('NO_PROFILES'); exit()
 # Exclude .analytics.json sidecars — only operational profiles are selectable
@@ -475,7 +493,9 @@ The answer maps back to the profile slug (e.g. "Acme Retail" → `acmeretail`, "
 ```bash
 python3 -c "
 import json, glob, pathlib
-dirs = glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+dirs = glob.glob(MNT + '/sdk-config-assistant/profiles')
 if not dirs: print('{}'); exit()
 p = pathlib.Path(dirs[0]) / '<SLUG>.json'
 print(json.dumps(json.loads(p.read_text()), indent=2))
@@ -499,7 +519,9 @@ def write_atomic(path, text):
     json.loads(tmp.read_text())
     os.replace(tmp, path)
 try:
-    mnt = glob.glob('/sessions/*/mnt')
+    import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+    from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+    mnt = glob.glob(MNT)
     root = pathlib.Path(mnt[0])
     pp = root/'sdk-config-assistant'/'profiles'/(os.environ['SLUG'] + '.json')
     prof = json.loads(pp.read_text())
@@ -649,7 +671,9 @@ This reads only `coding-result.json` in the handed-off folder, never anything el
 
 ```python
 import json, glob as _glob, pathlib
-_dirs = _glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+_dirs = _glob.glob(MNT + '/sdk-config-assistant/profiles')
 profile_path = pathlib.Path(_dirs[0]) / '<SLUG>.json'
 profile = json.loads(profile_path.read_text())
 bundle = profile.get('acoustic', {}).get('sdkBundle', {})
@@ -661,7 +685,9 @@ print('pending' if bundle.get('validated') == False else 'not_pending')
 
 ```python
 import json, glob as _glob, pathlib
-_dirs = _glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+_dirs = _glob.glob(MNT + '/sdk-config-assistant/profiles')
 profile_path = pathlib.Path(_dirs[0]) / '<SLUG>.json'
 profile = json.loads(profile_path.read_text())
 ss = profile.get('acoustic', {}).get('signalStatus', {})
@@ -715,11 +741,11 @@ Ask: **"Should I wait for Chrome, or continue in guided mode?"** If guided, set 
 
 ---
 
-This skill only works in Claude Cowork (for now). It relies on the Claude in Chrome browser automation tool, which is not available in other Claude Code surfaces.
+This skill runs in Claude Cowork and in Claude Code (see **Running in Claude Code**). It relies on the Claude in Chrome browser automation tool.
 
 Use the best available interactive browser surface as the primary inspection tool:
 
-- In Claude Cowork, prefer Claude for Chrome or a configured browser/Playwright MCP server.
+- In Claude Cowork or Claude Code, prefer Claude in Chrome or a configured browser/Playwright MCP server.
 - If no browser automation tool is available, use guided mode and clearly mark runtime mappings as unverified.
 
 Do not replace live browser inspection with HTTP fetches, source-only scraping, or assumptions about client-rendered pages.
@@ -975,7 +1001,18 @@ Tell the user: `Gathering credentials from Acoustic Connect. This will take a fe
 
 Then silently:
 
-1. Navigate to `https://app.goacoustic.com/connect/applications`.
+1. **Put Connect on the customer's subscription first.** Connect opens on whichever subscription Chrome last used, and `/connect/applications` drops a `?subId=` parameter on redirect, so the apps page can show another subscription's apps, or "No apps found" (seen 2026-12-07: it opened in an internal API subscription). So:
+
+   a. Navigate to `https://app.goacoustic.com/my-acoustic/` and read the subscriptions it lists (`get_page_text`). Use the page, not Connect's user menu.
+   b. Pick the subscription for the customer named in Step 1a: the Connect subscription whose display name contains that name (case-insensitive). If exactly one matches, click it with `find` + `left_click`. If none or several match, ask with `AskUserQuestion` (**"Which Connect subscription is <customer>'s?"**, one option per candidate, up to four, most likely first) and click the one chosen. Picking the subscription that is already current does no harm.
+   c. Navigate to `https://app.goacoustic.com/connect/applications`, then read which subscription the tab is on:
+      ```js
+      ({subscriptionId: document.querySelector('meta[name="subscription-id"]')?.content || '', title: document.title})
+      ```
+      Keep it as this run's Connect subscription. Show its display name in the app confirmation widget (step 4), so the user confirms the subscription and the app together.
+
+   **"No — switch org"** on the app confirmation widget repeats this step from 1a, then steps 2–4.
+
 
 2. Wait for the page to load, then use `javascript_tool` to read app names from page text:
    ```js
@@ -1035,18 +1072,18 @@ Then silently:
      if (btn) { btn.style.opacity='1'; btn.style.cursor='pointer'; btn.dataset.app=name; }
    }
    ```
-   The confirm button calls `sendPrompt('Org confirmed — use app: '+btn.dataset.app)` and is disabled until a row is selected. Include a "No — switch org" secondary button.
+   The confirm button calls `sendPrompt('Org confirmed — use app: '+btn.dataset.app)` and is disabled until a row is selected. Include a "No — switch org" secondary button, which calls `sendPrompt('Switch org')`: repeat step 1 from 1a. Show the subscription's display name (from step 1c) above the app rows: *Subscription: <name>*.
 
-4. Once the org is confirmed and the app selected, open its detail modal using the **double-click tile → View button** sequence. This is the only supported approach — do not attempt API calls, hover interactions, or direct URL navigation.
+5. Once the org is confirmed and the app selected, open its detail modal using the **double-click tile → View button** sequence. This is the only supported approach — do not attempt API calls, hover interactions, or direct URL navigation.
 
    > **CRITICAL:** Do NOT use GraphQL APIs, REST endpoints, localStorage tokens, direct URL navigation to app detail pages, or any approach not listed in steps a–d below. If any sub-step fails after one retry, render the `blocker_step_failed` widget and wait for user guidance.
 
    a. Use `mcp__Claude_in_Chrome__find` to locate the gallery tile for the selected app by its name text (e.g. `find({"query": "Jai Ecommerce Test"})`) — this returns a `ref` value for the element.
    b. Use `computer` with `double_click` action at the element's coordinates (from the `find` result) to double-click the tile. This opens a popup/flyout.
-   c. Use `mcp__Claude_in_Chrome__find` to locate the "View" button in the popup (e.g. `find({"query": "View"})`), then `computer` `left_click` to open the credential modal.
-   d. Wait 800ms. The "Web and mobile" modal is now open and shows App key and Collector URL in input fields. Proceed to step 5.
+   c. Use `mcp__Claude_in_Chrome__find` to locate the "View" button in the popup (e.g. `find({"query": "View"})`), then `computer` `left_click` it.
+   d. Wait 800ms. As of 2026-12-07, View opens the app's full setup wizard (it starts on **"Before you begin"**), not a side panel. Click **Next** (`find({"query": "Next button"})` + `left_click`, 800ms wait) until the page shows **Analytics configuration**, normally twice. Read the page heading after each click; stop after four clicks without it and render `blocker_step_failed`. Older Connect UIs opened a side panel ("GENERAL SETTINGS") that already showed both values: if that panel appears instead, read it without clicking Next.
 
-5. Read the App key and Collector URL directly from the input fields in the side panel — no need to click Next:
+6. Read the App key and Collector URL from the input fields:
    ```js
    await new Promise(r => setTimeout(r, 600));
    const fields = Array.from(document.querySelectorAll('input')).map(function(i) { return { id: i.id, value: i.value }; }).filter(function(f) { return f.value && f.value.length > 5; });
@@ -1055,24 +1092,22 @@ Then silently:
 
    Extract: `appKey` (32-char hex) and `collectorUrl` (starts with `https://` and contains `collector`).
 
-   > **Do NOT click Next** — the side panel already exposes both credentials in its first view (GENERAL SETTINGS). Clicking Next navigates away unnecessarily.
-
-   Original step 5 (reading from "Analytics configuration" page):
-   ```js
-   await new Promise(r => setTimeout(r, 600));
-   Array.from(document.querySelectorAll('input')).map(function(i) { return i.value; }).filter(Boolean)
-   ```
-   The first non-empty value is the App key, the second is the Collector URL.
-
-6. Click **Cancel** to exit the wizard without saving:
+7. Click **Cancel** to exit the wizard without saving:
    ```js
    const cancelBtn = Array.from(document.querySelectorAll('button')).find(function(b) { return b.innerText.trim() === 'Cancel'; });
    if (cancelBtn) { cancelBtn.click(); }
    ```
+   Never click Save, Finish or Create in the wizard: the skill only reads.
 
-7. If the App key value is blocked by security policy (`[BLOCKED: Base64 encoded data]`), use the truncated value already read from the page body in step 2.
+   If the App key comes back as `[BLOCKED: Base64 encoded data]` (the tool's security filter masks it), read the full key from the "My apps" card text instead, back on `/connect/applications`:
+   ```js
+   Array.from(document.querySelectorAll('div.GalleryTilestyles__GalleryTileComponent-sc-ucrfdh-2'))
+     .filter(function(c) { return c.innerText.includes('<APP_NAME>'); })
+     .map(function(c) { return (c.innerText.match(/[a-f0-9]{32}/) || [null])[0]; })[0]
+   ```
+   Use only a full 32-character key. If it is still masked or truncated, render `blocker_step_failed`: never store a truncated key.
 
-7. **Present discovered credentials in a `show_widget`** — do not bury them in an `AskUserQuestion` option description. Use this HTML (substitute actual values):
+8. **Present discovered credentials in a `show_widget`** — do not bury them in an `AskUserQuestion` option description. Use this HTML (substitute actual values):
 
 ```html
 <div style="padding:0.75rem 0;font-family:var(--font-sans)">
@@ -1096,10 +1131,10 @@ Then follow immediately with `AskUserQuestion`: **"Do these credentials look cor
 - **"Yes, correct"** — Proceed with these credentials for the onboarding.
 - **"No, use different ones"** — Show the `credentials_manual_entry` widget so the user can paste the correct values. Do NOT ask in chat text.
 
-8. **If multiple "Web and mobile" apps found:** Present the app names as pills in `AskUserQuestion` and ask the user to select the correct one first, then run steps 4–7 for the selected app.
-9. **If no "Web and mobile" app found:** Ask the user with `AskUserQuestion` (two options: **"Create one now"** / **"I'll provide them"**). If they pick "I'll provide them", fall back to that flow below. If they pick "Create one now", continue with Step 1d.
+9. **If multiple "Web and mobile" apps found:** Present the app names as pills in `AskUserQuestion` and ask the user to select the correct one first, then run steps 5–8 for the selected app.
+10. **If no "Web and mobile" app found:** Ask the user with `AskUserQuestion` (two options: **"Create one now"** / **"I'll provide them"**). If they pick "I'll provide them", fall back to that flow below. If they pick "Create one now", continue with Step 1d.
 
-**Step 1d — Create a new "Web and mobile" app (only when Step 1c step 9 found none)**
+**Step 1d — Create a new "Web and mobile" app (only when Step 1c step 10 found none)**
 
 > **Narration rule:** Do NOT describe individual browser actions. Tell the user `"Creating a new Web and mobile app in Acoustic Connect…"` as a single status line, then run all browser steps silently.
 
@@ -1171,7 +1206,7 @@ Then silently:
    document.body.innerText.includes('has been registered') ? 'app created' : 'confirmation not detected — verify manually';
    ```
 
-7. **Present the new credentials in a `show_widget`** — reuse the exact same credentials card HTML from step 7 in the existing-app flow above, substituting the newly created app's name, key, and collector URL.
+7. **Present the new credentials in a `show_widget`** — reuse the exact same credentials card HTML from step 8 in the existing-app flow above, substituting the newly created app's name, key, and collector URL.
 
 8. Follow immediately with `AskUserQuestion`: **"Does this look correct?"** — two options: **"Yes, use this app"** / **"No, something went wrong"**. If something went wrong, fall back to the "I'll provide them" flow below.
 
@@ -1195,7 +1230,7 @@ Then silently:
 
 | # | Signal | Captures |
 |---:|---|---|
-| 1 | `identification` (audience email — sign-in) | Email captured from the sign-in form |
+| 1 | `loggedIn` (audience email — sign-in) | Email captured from the sign-in form |
 | 2 | `accountRegistered` (audience email — registration) | Email captured from the registration success page |
 | 3 | `addToCart` | Product added to basket — ID, name, price, quantity |
 | 4 | `order` (purchase / conversion) | Purchase conversion — order ID, revenue, items |
@@ -1204,6 +1239,8 @@ Then silently:
 | 7 | `onSiteSearch` | Search term, result count, effect |
 | 8 | `productConfiguration` | Colour / size / quantity selector interactions |
 | 9 | `richMediaInteraction` | Video, podcast, download events |
+
+> **`loggedIn`, not `identification`.** The SDK Config sends `signalType: "loggedIn"`, the current signal; `identification` is its deprecated predecessor (similar, not identical: `loggedIn` requires `loginMethod`). Call it `loggedIn` in everything the user sees. The website profile still stores it under the key `signals.identification`, because `validate_profile.py`, the generator and existing profiles depend on that key; read that key as the loggedIn signal and never write a new `signals.loggedIn` key.
 
 > ⚠️ `richMediaInteraction` — available on every tier, but **no enhance function is generated**. The signal block is emitted as a skeleton. Configuring video/audio/download interactions requires a site-specific manual enhance written by the implementer after inspecting the media elements on the customer's site. Do not claim this signal is "configured" — it must be explicitly flagged as requiring manual work in the implementation review.
 
@@ -1239,7 +1276,7 @@ Render this HTML, substituting `CUSTOMER_NAME` and `TIER` with the actual values
       <div style="display:flex;align-items:flex-start;gap:10px;margin-bottom:8px">
         <i class="ti ti-circle-check" style="font-size:16px;color:#00DF8F;flex-shrink:0;margin-top:2px" aria-hidden="true"></i>
         <div>
-          <div style="font-size:13px;font-weight:500;color:var(--color-text-primary)">identification</div>
+          <div style="font-size:13px;font-weight:500;color:var(--color-text-primary)">loggedIn</div>
           <div style="font-size:11px;color:var(--color-text-tertiary)">Audience email — sign-in form</div>
         </div>
       </div>
@@ -1291,7 +1328,7 @@ Render this HTML, substituting `CUSTOMER_NAME` and `TIER` with the actual values
 - Move a signal to "Not applicable to this site" only when the site demonstrably lacks that functionality (no cart, no search, no product pages, no media), and give the reason as the row subtitle. Omit that column entirely when every signal applies.
 - Never omit a signal because of the tier — Essentials (Pro), Advanced (Premium), and Session Replay (Ultimate) all get the full set.
 
-Use "Audience email — sign-in form" as the subtitle for `identification` and "Audience email — registration form" for `accountRegistered`.
+Use "Audience email — sign-in form" as the subtitle for `loggedIn` (profile key `identification`) and "Audience email — registration form" for `accountRegistered`.
 
 After rendering the widget, use `AskUserQuestion` to collect the remaining missing information (app key, collector URL, environment) as described in steps 1b–1e above.
 
@@ -1326,7 +1363,7 @@ Navigate to page
 | Page type | URL pattern | Key interaction | Visit when |
 |---|---|---|---|
 | Homepage | `/` | None (Type 2 only) | Always |
-| Sign-in | `/login` or `/account/signin` | Fill email field → `change` event → identification signal | Site has a sign-in form |
+| Sign-in | `/login` or `/account/signin` | Fill email field → `change` event → loggedIn signal | Site has a sign-in form |
 | Registration form | `/register`, `/signup`, `/create-account` | Confirm email field exists; `change` event stores email for accountRegistered | Site has a registration form |
 | Registration success | `/register/success`, `/account/created` | LOAD event → accountRegistered fires with stored email | Site has a registration flow |
 | Product listing page (PLP) | `/category/...` | None (Type 2 only) | Site has category or listing pages |
@@ -1338,7 +1375,54 @@ Navigate to page
 | Order confirmation | `/order-confirmation` | **Staging only:** read full dataLayer for order signal fields | Site has a checkout |
 | Rich media | Any page with video/podcast/download | Media play / download click | Site has video, podcast, or downloadable media |
 
+**Search results count.** If the result count is only shown on the page, record its element as `signals.onSiteSearch.resultCountSelector` (e.g. `"span.result-count"`). Choose the element that holds only the total: the generated SDK Config takes the first number in its text ("1,234 Products" → 1234), so `Showing 1–24 of 1,234` would give 1. Without the field it falls back to `[data-result-count],[data-total-results],[data-count]`.
+
 > Page coverage is not tier-gated — Essentials (Pro), Advanced (Premium), and Session Replay (Ultimate) customers all get the full sweep. Skip a row only when the site has no such page, and record the omission in `inspection.findings[]`.
+
+---
+
+### Step 2-0 — Existing SDK check (homepage, before anything else)
+
+On the homepage, before injecting the capture shim, check whether the site already loads Acoustic's SDK. If it does, the Step 13 browser test would inject a second SDK on top of one already initialised, so the test can't be trusted on that site; and an SDK Config written without knowing about the site's own SDK may duplicate or fight it. Finding this at the end of the inspection wastes the whole run (2026-12-07: a retail site ran its own self-hosted SDK, found only after the Step 8b gate).
+
+```js
+await new Promise(r => setTimeout(r, 1500));
+(() => {
+  const T = window.TLT;
+  const scripts = Array.from(document.scripts).map(s => s.src).filter(src => /tealeaf|acoconnect|brilliantcollector|\/tlt[^/]*\.js/i.test(src));
+  return JSON.stringify({
+    present: !!(T && (typeof T.isInitialized === 'function' || T.getLibraryVersion || T.logCustomEvent)),
+    initialized: !!(T && typeof T.isInitialized === 'function' && T.isInitialized()),
+    version: (T && typeof T.getLibraryVersion === 'function' && T.getLibraryVersion()) || null,
+    hasSignalConfig: !!(T && typeof T.logSignal === 'function'),
+    scripts: scripts.slice(0, 5)
+  });
+})()
+```
+
+- **`present` false:** record nothing and carry on: inject the capture shim and run Step 2a.
+- **`present` true:** write it to `inspection.findings[]` (`{"type": "existing_sdk", "version": …, "initialized": …, "hasSignalConfig": …, "scripts": [...]}`; the script URLs are fine, never a cookie or key), save the profile, and stop before any further inspection with the `existing_sdk_found` widget (`mcp__visualize__show_widget`, title `existing_sdk_found`, loading `"Loading…"`). Substitute `VERSION` (or "unknown version") and `HOST` (the host of the first script URL, or "the site's own server").
+
+```html
+<div style="font-family:var(--font-sans);padding:.75rem 0">
+  <div style="display:flex;align-items:flex-start;gap:12px;padding:14px 16px;border:1px solid var(--color-border-tertiary);border-radius:var(--border-radius-lg);background:var(--color-background-secondary)">
+    <i class="ti ti-alert-triangle" style="font-size:20px;color:#706CFF;flex-shrink:0;margin-top:2px" aria-hidden="true"></i>
+    <div>
+      <div style="font-size:13px;font-weight:500;color:var(--color-text-primary);margin-bottom:4px">This site already runs Acoustic's SDK</div>
+      <div style="font-size:12px;color:var(--color-text-secondary)">It loads SDK VERSION from HOST. The browser test would add a second copy on top, so a new SDK Config can't be verified on this site. Agree with the customer how their existing SDK and the new SDK Config fit together, or run this against a site or staging environment without it.</div>
+    </div>
+  </div>
+  <div style="display:flex;gap:8px;margin-top:12px">
+    <button onclick="sendPrompt('Existing SDK found — stop the run')" style="flex:1;background:#706CFF;color:#fff;border:none;border-radius:8px;padding:9px 16px;font-size:12px;font-weight:600;cursor:pointer">Stop the run</button>
+    <button onclick="sendPrompt('Existing SDK found — check again')" style="flex:1;background:var(--color-background-secondary);color:var(--color-text-primary);border:1px solid var(--color-border-tertiary);border-radius:8px;padding:9px 16px;font-size:12px;font-weight:600;cursor:pointer">Check again</button>
+  </div>
+</div>
+```
+
+- **`Existing SDK found — stop the run`:** close the Chrome tabs the run opened, and end the run cleanly: say in one plain-text line that the run stopped because the site already runs Acoustic's SDK, that the profile with this finding is saved, and that nothing was generated or uploaded. Do not continue to Step 2a. (Like the other session-close notices, this line is plain text, not a widget.)
+- **`Existing SDK found — check again`:** reload the homepage and rerun the check (for example after the user pointed the run at a staging domain without the SDK). If it is still present, show the widget again.
+
+There is no "continue anyway": Step 13 is a mandatory gate, and it can't pass on a page where the SDK is already initialised.
 
 ---
 
@@ -1371,18 +1455,48 @@ const signals = {
   hasLoanTerms: document.body.innerText.match(/\b(APR|interest rate|mortgage|borrow|loan|repayment|overdraft)\b/i) !== null,
   hasMembershipTerms: !!(document.querySelector('[class*="membership"],[class*="member-plan"],[href*="/membership"],[href*="/join"]')),
   // dataLayer ecommerce event name hints
-  dataLayerEvents: (() => { try { return (window.dataLayer||[]).filter(e=>e.event).map(e=>e.event).slice(0,20); } catch(e) { return []; } })(),
+  // includes gtag('event', name, …) pushes, stored as {0:'event', 1:name, 2:{…}}
+  dataLayerEvents: (() => { try { return (window.dataLayer||[]).map(e=>e && (e.event || (e[0]==='event' && e[1]))).filter(Boolean).slice(0,20); } catch(e) { return []; } })(),
   // Platform hints from page source
   shopifyPresent: !!(window.Shopify),
   bigCommercePresent: !!(window.BCData || document.querySelector('[data-entity-id]')),
-  wooCommercePresent: !!(document.querySelector('.woocommerce')),
+  // WooCommerce: a block-theme or page-builder homepage can carry no `.woocommerce` markup,
+  // so also look for its body classes, assets and globals.
+  wooCommercePresent: !!(document.querySelector('.woocommerce, body[class*="woocommerce"], link[href*="/plugins/woocommerce/"], script[src*="/plugins/woocommerce/"], [class*="wc-block-"]') || window.wc || window.woocommerce_params || window.wc_add_to_cart_params),
+  productJsonLd: [...document.querySelectorAll('script[type="application/ld+json"]')].some(s => /"@type"\s*:\s*"Product"/.test(s.textContent || '') && /"offers"\s*:/.test(s.textContent || '')),
 };
+// productJsonLd needs a Product with offers (a priced item), not just a Product mention:
+// review and SaaS sites mark up Product too.
+// Store probe: when the homepage shows no store, read the shop and first product page.
+// fetch() + DOMParser reads the HTML without navigating or running its scripts, so the
+// "no other page before Step 2a" guardrail still holds. Never add to cart or submit anything.
+signals.storeProbe = null;
+if (!signals.shopifyPresent && !signals.bigCommercePresent && !signals.wooCommercePresent && !signals.productJsonLd) {
+  const productLink = document.querySelector('a[href*="/product/"], a[href*="/products/"]');
+  const paths = ['/shop/', '/products/', '/store/'];
+  if (productLink && productLink.origin === location.origin) paths.push(productLink.pathname);
+  for (const path of paths) {
+    try {
+      const res = await fetch(path, { credentials: 'include', redirect: 'follow' });
+      if (!res.ok || new URL(res.url).origin !== location.origin) continue;
+      const doc = new DOMParser().parseFromString(await res.text(), 'text/html');
+      const woo = !!doc.querySelector('body[class*="woocommerce"], .woocommerce, form.cart, .add_to_cart_button, link[href*="/plugins/woocommerce/"], script[src*="/plugins/woocommerce/"]');
+      const jsonLd = [...doc.querySelectorAll('script[type="application/ld+json"]')].some(s => /"@type"\s*:\s*"Product"/.test(s.textContent || '') && /"offers"\s*:/.test(s.textContent || ''));
+      if (woo || jsonLd) { signals.storeProbe = { path, woo, productJsonLd: jsonLd }; break; }
+    } catch (e) { /* unreachable path: try the next one */ }
+  }
+  if (signals.storeProbe?.woo) signals.wooCommercePresent = true;
+}
 JSON.stringify(signals, null, 2);
 ```
 
+If `wooCommercePresent` became true only through `storeProbe`, name the probed path in the Step 2a-5 status line (`Site classified as Standard ecommerce (WooCommerce, found on /shop/) — …`) so the user can see why.
+
 **Step 2a-3 — Apply the detection checklist (priority order)**
 
-Using the output from Step 2a-2 and the checklist from `references/site-category-context.md`, determine the category. Apply checks in priority order (1 → 14), stopping at the first match:
+**First, the Customer Quick-Reference.** If the customer named in Step 1a (or the site's domain) is listed in the "Customer Quick-Reference" table at the end of `references/site-category-context.md`, use the category it gives and skip the checklist below. The table records categories already confirmed on real runs; the checklist is a heuristic, and one navigation link can mislead it (2026-12-07: a listed `standard-ecommerce` retailer matched priority 6 on a single "Memberships & Subscriptions" menu link).
+
+Otherwise, using the output from Step 2a-2 and the checklist from `references/site-category-context.md`, determine the category. Apply checks in priority order (1 → 14), stopping at the first match:
 
 | Priority | Match condition | Category |
 |---|---|---|
@@ -1391,14 +1505,14 @@ Using the output from Step 2a-2 and the checklist from `references/site-category
 | 3 | `hasDonationForm` true, or h1/meta contains "donate", "fundrais", "charity", "nonprofit" | `nonprofit-fundraising` |
 | 4 | `hasInsuranceTerms` true and domain/meta contains "insur", "protect", "cover" | `insurance` |
 | 5 | `hasLoanTerms` true, or domain/title contains "bank", "finance", "credit", "mortgage", "loan" | `financial-services` |
-| 6 | `hasMembershipTerms` true, or title/meta contains "membership", "join", "subscribe", "association" | `membership-association` |
+| 6 | Title/h1/meta contains "membership", "join", "subscribe", "association"; or `hasMembershipTerms` true **and** the site shows no store (no `shopifyPresent` / `bigCommercePresent` / `wooCommercePresent` / `productJsonLd`, `storeProbe` null, and no `add_to_cart` / `purchase` / `view_item` / `addToCart` in `dataLayerEvents`). A membership link in the navigation of a site that sells goods is not enough | `membership-association` |
 | 7 | Title/h1/meta contains "course", "curriculum", "textbook", "learning", "e-learn", "publish" | `education-publishing` |
 | 8 | Title/h1/meta contains "oracle", "tarot", "spiritual", "crystal", "wellness", "holistic" | `spiritual-wellness-ecommerce` |
 | 9 | Title/h1/meta contains "resort", "hotel", "golf", "spa", "lodge", "hospitality", "stay" | `hospitality-travel` |
 | 10 | Title/h1/meta contains "broadband", "mobile plan", "telecom", "ISP", "utility", "energy plan" | `telecom-utilities` |
 | 11 | `hasApplicationForm` true, or title/meta contains "apply for", "become a", "dealer", "franchise", "pub lease" | `b2b-application-portal` |
 | 12 | Title/meta contains "advertis", "media kit", "lead gen", "CPM", "publisher", "ad network" | `media-leadgen` |
-| 13 | `shopifyPresent`, `bigCommercePresent`, `wooCommercePresent` true, OR no other check matched and a standard ecommerce dataLayer event (`add_to_cart`, `purchase`, `view_item`, `addToCart`) is in `dataLayerEvents` | `standard-ecommerce` |
+| 13 | `shopifyPresent`, `bigCommercePresent`, `wooCommercePresent` true (from the homepage or `storeProbe`), OR no other check matched and either `productJsonLd` is true, `storeProbe` is not null, or a standard ecommerce dataLayer event (`add_to_cart`, `purchase`, `view_item`, `addToCart`) is in `dataLayerEvents` | `standard-ecommerce` |
 | 14 | No match | `unknown` |
 
 **Step 2a-4 — Write siteCategory to the profile**
@@ -1406,7 +1520,9 @@ Using the output from Step 2a-2 and the checklist from `references/site-category
 ```python
 import json, pathlib, glob as _glob
 
-_dirs = _glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+_dirs = _glob.glob(MNT + '/sdk-config-assistant/profiles')
 profile_path = pathlib.Path(_dirs[0]) / '<SLUG>.json'
 profile = json.loads(profile_path.read_text())
 profile.setdefault('customer', {})
@@ -1467,7 +1583,7 @@ print('siteCategory:', profile['customer']['siteCategory'])
 
 When `sendPrompt` fires `'Site category confirmed: <slug>'`: parse the slug, write it to `profile.customer.siteCategory`, load the matching section from `references/site-category-context.md`, then continue inspection from the next page (do not re-navigate to the homepage).
 
-> **Confidence note:** The detection checklist is heuristic. If the detected category seems wrong (e.g. a general wellness blog matched `spiritual-wellness-ecommerce`), the operator can override it by selecting a different category in the widget — even when a category was auto-detected. The `category_unknown` widget is only shown when no check matched.
+> **Confidence note:** The detection checklist is heuristic. If the detected category seems wrong (e.g. a general wellness blog matched `spiritual-wellness-ecommerce`), or the user says so after the "Site classified as …" line, override it with the same `category_unknown` widget: render it verbatim, its select lets the operator pick the right category, and its answer is handled exactly as for an unknown site (write the chosen slug with Step 2a-4, then load that category's semantics). Don't ask in chat or with `AskUserQuestion` instead. Without an override, the widget is only shown when no check matched.
 
 ---
 
@@ -1490,8 +1606,11 @@ When `sendPrompt` fires `'Site category confirmed: <slug>'`: parse the slug, wri
 Immediately after each simulated interaction, read the dataLayer capture buffer:
 
 ```js
-window.__acoCapture.dataLayer.filter(e => e.event).map(e => e.event)
+// gtag('event', …) pushes are captured as arrays: ['event', '<name>', {…}]
+window.__acoCapture.dataLayer.map(e => e.event || (Array.isArray(e) && e[0] === 'event' && e[1])).filter(Boolean)
 ```
+
+A name that only appears in the gtag form (`['event', 'add_to_cart', {…}]`) means the site sends its ecommerce through gtag, not `{event, ecommerce}` pushes: record it as described under "Ecommerce dataLayer discovery" below.
 
 **Decision tree — trigger type per signal:**
 
@@ -1519,7 +1638,7 @@ Set `inspection.dataLayerAvailable` in the profile:
 **When `dataLayerAvailable` is true**, run the ecommerce discovery script from `references/auto-event-capture.md` (Step 7) on the product display page (PDP), cart, and order confirmation pages. This script:
 
 1. Scans `window.dataLayer` for any event with an `ecommerce` property
-2. Identifies the schema — `"ga4"` (`ecommerce.items[]`) or `"ua"` (`ecommerce.detail/add/purchase.products[]`)
+2. Identifies the schema — `"ga4"` (`ecommerce.items[]`), `"ua"` (`ecommerce.detail/add/purchase.products[]`) or `"gtag"` (GA4 sent through `gtag('event', …)`: the push is `{0:'event', 1:'<name>', 2:{items, …}}`)
 3. Maps event names to signals — these differ per client (e.g. some sites use `"productDetailView"`, GA4 sites use `"view_item"`)
 4. Shows the actual field names on the item objects (`id` vs `item_id`, `name` vs `item_name`, etc.)
 
@@ -1543,6 +1662,7 @@ The generator then automatically:
 - Sets each signal's trigger to `{ "customEvent.data.event": "<eventName>" }`
 - Uses the correct item nesting path (`ecommerce.detail.products[]` for UA, `ecommerce.items[]` for GA4)
 - Tries both GA4 and UA field name conventions (`item_id || id`, `item_name || name`, etc.)
+- For `ecommerceSchema: "gtag"`, adds a normaliser to the SDK Config's `dlListener` that reshapes each `gtag('event', name, params)` push (an Arguments object, or a plain array) to `{ event: name, ecommerce: params }`. `ecommerceEventMap` then holds the gtag event names (e.g. `"addToCart": "add_to_cart"`), and items, value, currency and `transaction_id` are read from the params (index 2). Without the normaliser the `dlListener` drops gtag pushes, because they have no `event` key.
 
 If `dataLayerAvailable` is `false` or the ecommerce discovery returns nothing, fall back to click-based triggers for addToCart and DOM/JSON-LD extraction for productView.
 
@@ -1555,7 +1675,7 @@ If `dataLayerAvailable` is `false` or the ecommerce discovery returns nothing, f
 window.__acoCapture.dataLayer = [];
 // Then: remove one item from the cart (click the × / remove / delete button)
 // Wait 1 second
-window.__acoCapture.dataLayer.filter(e => e.event).map(e => ({event: e.event, ecommerce: e.ecommerce}))
+window.__acoCapture.dataLayer.map(e => Array.isArray(e) && e[0] === 'event' ? {event: e[1], ecommerce: e[2], via: 'gtag'} : {event: e.event, ecommerce: e.ecommerce}).filter(e => e.event)
 ```
 
 Also try reducing an item's quantity to zero via the quantity input if present:
@@ -1757,7 +1877,7 @@ The output folder is always `sdk-config-assistant/<host>/` in the added folder, 
 PROFILE=/absolute/path/website-profile.json
 HOST=$(PYTHONPATH=scripts python3 -c "import json,sys,migrate_layout as m; print(m.host_of((json.load(open(sys.argv[1])).get('customer') or {}).get('productionDomain')))" "$PROFILE")
 [ -z "$HOST" ] && { echo 'ERROR: customer.productionDomain missing from profile'; exit 1; }
-OUT="$(ls -d /sessions/*/mnt | head -1)/sdk-config-assistant/$HOST"
+OUT="$(python3 scripts/storage_root.py)/sdk-config-assistant/$HOST"
 python3 scripts/validate_profile.py "$PROFILE"
 PYTHONPATH=scripts python3 scripts/generate_sdk_patched.py \
   "$PROFILE" \
@@ -1787,12 +1907,14 @@ Fix validation errors. Report warnings as review items.
 2. For each unresolved field, diagnose the root cause:
    - **`enabled: null` on the signal** — set `enabled: true` in the profile for all signals that should be active.
    - **Unrecognised `triggerType`** — add the trigger manually to `profile.signals.<key>.triggers[]` as `{ "attributes": { "event.type": "change", "target.name": "<name>" } }`.
-   - **Unrecognised field `source` type** — check the field spec in the profile; valid source types are `dataLayer`, `type2`, `type4`, `jsonLd`, `webEvent`, `domText`, `domAttr`, `meta`, `url`, `urlSlug`, `sessionStorage`, `fallback`. Correct the profile field.
+   - **Unrecognised field `source` type** — check the field spec in the profile; valid source types are `dataLayer`, `type2`, `type4`, `jsonLd`, `webEvent`, `domText`, `domAttr`, `meta`, `url`, `urlSlug`, `sessionStorage`, `localStorage`, `windowGlobal`, `fallback`. `windowGlobal` takes a dot path off `window` (e.g. `{ "source": "windowGlobal", "path": "universal_variable.product.id" }`), made only of property names and array indexes; a missing object yields undefined, not an error. Correct the profile field.
    - **Profile field in flat format** — the patched generator handles flat `{ "source": "...", "path": "..." }` automatically. If a TODO still appears, the field may have a malformed or missing `source` key.
 3. Update the profile, then re-run `generate_sdk_patched.py`. Repeat until exit code is 0.
 4. **Never edit `// TODO:` lines directly in the config** — fix the root cause in the profile so regeneration is reproducible.
 
 > Every `// TODO: map signal.*` line is a field that sends nothing to Acoustic — a complete capture failure for that signal field.
+
+**Syntax hard-block (exit code 3).** After the TODO scan the generator parses the SDK Config with `node --check`. If it doesn't parse, it prints node's error, writes nothing, and exits with code 3. That is a generator defect, not a profile problem: don't hand-edit the output to make it parse. Show the error as a single blocker line and stop. When `node` isn't installed the generator prints `node not found — generated SDK Config was not syntax-checked` and carries on; run `node --check` on the file yourself before Step 10 if any JavaScript runtime is available.
 
 **Step D — Automatic config enhancements (generated by generate_sdk_patched.py)**
 
@@ -1800,7 +1922,7 @@ These are injected automatically on every generation run — no manual steps req
 
 **D-1: Audience utility signal**
 
-When `identification` is enabled in the profile, the generator injects an `audience` signal into `cfg.signals`. This signal:
+When the loggedIn signal is enabled in the profile (`signals.identification.enabled`), the generator injects an `audience` signal into `cfg.signals`. This signal:
 
 - Fires on the confirmed email field's `change` event (using `target.id` if confirmed, otherwise `target.name`)
 - Captures the typed email via `help.webEvent.target.currState.value`
@@ -1818,7 +1940,7 @@ signal.audience = help.retrieve('audience') || {};
 
 **D-2: Privacy targets update**
 
-When `identification` is enabled, the generator adds the confirmed email field selectors (e.g. `[name="Email"]`, `#Email`) to the `config.services.message.privacy` targets list. These selectors are added to the existing `exclude: true / maskType: 2` rule — meaning those specific fields are **captured without masking**. Without this update the email field value appears as `XXXXX` in Tealeaf replay and the identification signal cannot read it.
+When the loggedIn signal is enabled (`signals.identification.enabled`), the generator adds the confirmed email field selectors (e.g. `[name="Email"]`, `#Email`) to the `config.services.message.privacy` targets list. These selectors are added to the existing `exclude: true / maskType: 2` rule — meaning those specific fields are **captured without masking**. Without this update the email field value appears as `XXXXX` in Tealeaf replay and the loggedIn signal cannot read it.
 
 ---
 
@@ -1989,7 +2111,9 @@ Immediately after a successful generation, write the config state back to the we
 import json, pathlib, datetime, glob as _glob
 
 # Locate the persistent profiles directory
-_dirs = _glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+_dirs = _glob.glob(MNT + '/sdk-config-assistant/profiles')
 if not _dirs:
     raise SystemExit('Profiles root not found — no folder added to this session. Re-run the Pre-step storage check.')
 profiles_dir = pathlib.Path(_dirs[0])
@@ -2043,7 +2167,9 @@ Immediately after writing the profile state, locate the output files and call `m
 import glob as _glob, pathlib
 
 host = '<HOST>'  # the site's output folder name — HOST from Step 9 Step B
-_out_dirs = _glob.glob(f'/sessions/*/mnt/sdk-config-assistant/{host}')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+_out_dirs = _glob.glob(MNT + f'/sdk-config-assistant/{host}')
 out_dir = _out_dirs[0] if _out_dirs else None
 
 if out_dir:
@@ -2107,7 +2233,7 @@ The `.user.js` file does NOT embed the SDK Config — it uses `@require file:///
 Write these as literal numbered steps (substitute the real domain-slug/domain):
 
 1. If you don't already have it, install the [Tampermonkey extension](https://www.tampermonkey.net/) for Chrome, then enable **Allow User Scripts** at `chrome://extensions`.
-2. In Tampermonkey → **Settings** → **Security**, add your output folder to the **Allowlist for @require** — e.g. `file:///path/to/sdk-config-assistant/<host>/*`. Without this, Tampermonkey blocks `file://` `@require` loads.
+2. In Tampermonkey → **Settings** → **Security**, add your output folder to the **Allowlist for @require** — copy the `e.g.` line from the generated `.tamperMonkeyConfig.js`, which is already URL-encoded (a space is `%20`, so the default `Acoustic SDK Configs` folder reads `Acoustic%20SDK%20Configs`). Without this, Tampermonkey blocks `file://` `@require` loads.
 3. Open the Tampermonkey dashboard → **Utilities** tab → **Import from file**.
 4. Select `acoConnectSdkConfig-<domain-slug>.tamperMonkeyConfig.js` from this output folder.
 5. Click **Install**.
@@ -2163,7 +2289,9 @@ Also include sections: **Verifying the SDK Config is loaded**, **What to look fo
 
 ```python
 import json, pathlib, glob as _glob, datetime
-_dirs = _glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+_dirs = _glob.glob(MNT + '/sdk-config-assistant/profiles')
 profile_path = pathlib.Path(_dirs[0]) / '<SLUG>.json'
 profile = json.loads(profile_path.read_text())
 signal_status = profile.get('acoustic', {}).get('signalStatus', {})
@@ -2186,13 +2314,15 @@ Build `SIGNAL_MATRIX_ROWS` in Python before calling `show_widget`. One row per i
 ```python
 import json, pathlib, glob as _glob
 
-_dirs = _glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+_dirs = _glob.glob(MNT + '/sdk-config-assistant/profiles')
 profile = json.loads((pathlib.Path(_dirs[0]) / '<SLUG>.json').read_text())
 signal_status = profile.get('acoustic', {}).get('signalStatus', {})
 
 desc_map = {
     "pageView":              "Every page load (URL, title, category)",
-    "identification":        "Email capture from sign-in",
+    "identification":        "Email capture from sign-in",  # stored key for the loggedIn signal
     "accountRegistered":     "Email capture from registration success page",
     "addToCart":             "Product added to basket (ID, name, price, quantity)",
     "productView":           "Product detail page view",
@@ -2214,6 +2344,7 @@ RESULT_OPTIONS = [
 rows = []
 for sig, st in signal_status.items():
     desc      = desc_map.get(sig, sig)
+    name      = {"identification": "loggedIn"}.get(sig, sig)  # display name; data-sig keeps the stored key
     attempts  = st.get('attempts', 0)
     max_att   = st.get('maxAttempts', 2)
     escalated = st.get('completed') is False
@@ -2226,7 +2357,7 @@ for sig, st in signal_status.items():
                     background:var(--color-background-secondary);border-radius:8px;margin-bottom:6px">
           <div style="flex:1">
             <div style="display:flex;align-items:center;gap:8px">
-              <span style="font-size:12px;font-weight:600;color:var(--color-text-primary)">{sig}</span>
+              <span style="font-size:12px;font-weight:600;color:var(--color-text-primary)">{name}</span>
               <span style="font-size:10px;background:#FFF3CD;color:#b45309;padding:1px 7px;border-radius:20px;font-weight:600">Acoustic Services required</span>
             </div>
             <div style="font-size:10px;color:var(--color-text-tertiary)">{desc}</div>
@@ -2252,7 +2383,7 @@ for sig, st in signal_status.items():
                     background:var(--color-background-secondary);border-radius:8px;margin-bottom:6px">
           <div style="flex:1;min-width:0">
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">
-              <span style="font-size:12px;font-weight:600;color:var(--color-text-primary)">{sig}</span>
+              <span style="font-size:12px;font-weight:600;color:var(--color-text-primary)">{name}</span>
               <span style="font-size:10px;color:var(--color-text-tertiary)">{desc}</span>
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap">{pills}</div>
@@ -2356,7 +2487,9 @@ function submitMatrix() {
 ```python
 import json, glob as _glob, pathlib
 
-_dirs = _glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+_dirs = _glob.glob(MNT + '/sdk-config-assistant/profiles')
 profile_path = pathlib.Path(_dirs[0]) / '<SLUG>.json'
 profile = json.loads(profile_path.read_text())
 profile['acoustic']['sdkBundle']['validated'] = False
@@ -2377,7 +2510,9 @@ When `sendPrompt` fires `'ValidationMatrix: {...}'`, parse the JSON and update t
 ```python
 import json, pathlib, glob as _glob, datetime
 
-_dirs = _glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+_dirs = _glob.glob(MNT + '/sdk-config-assistant/profiles')
 profile_path  = pathlib.Path(_dirs[0]) / '<SLUG>.json'
 profile      = json.loads(profile_path.read_text())
 signal_status = profile['acoustic']['signalStatus']
@@ -2527,7 +2662,9 @@ function submitIssueReasons() {
 ```python
 import json, pathlib, glob as _glob, datetime
 
-_dirs = _glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+_dirs = _glob.glob(MNT + '/sdk-config-assistant/profiles')
 profile_path  = pathlib.Path(_dirs[0]) / '<SLUG>.json'
 profile       = json.loads(profile_path.read_text())
 signal_status = profile['acoustic']['signalStatus']
@@ -2675,7 +2812,7 @@ For each signal in `to_reinspect`, navigate to the relevant page and re-run capt
 | Signal | Page | Key interaction |
 |---|---|---|
 | `pageView` | Homepage `/` | Type 2 capture |
-| `identification` | Sign-in page | Fill dummy email, capture `change` event |
+| `loggedIn` (profile key `identification`) | Sign-in page | Fill dummy email, capture `change` event |
 | `accountRegistered` | Registration form | Confirm email field; note both URL paths |
 | `addToCart` | Product display page | Simulate add-to-cart, capture Type 4 |
 | `productView` | Product display page | Type 2 + dataLayer ecommerce |
@@ -2698,7 +2835,9 @@ After updating profile and correction history:
 ```python
 import json, pathlib, glob as _glob
 
-_dirs = _glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+_dirs = _glob.glob(MNT + '/sdk-config-assistant/profiles')
 profile_path  = pathlib.Path(_dirs[0]) / '<SLUG>.json'
 profile       = json.loads(profile_path.read_text())
 signal_status = profile['acoustic']['signalStatus']
@@ -2792,7 +2931,9 @@ Show with `mcp__visualize__show_widget` (title: `signal_retest_matrix`, loading:
 ```python
 import json, pathlib, glob as _glob, datetime
 
-_dirs = _glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+_dirs = _glob.glob(MNT + '/sdk-config-assistant/profiles')
 profile_path  = pathlib.Path(_dirs[0]) / '<SLUG>.json'
 profile       = json.loads(profile_path.read_text())
 signal_status = profile['acoustic']['signalStatus']
@@ -2892,7 +3033,9 @@ Once `issue_signals` are all resolved (each is either `passed`, `escalated`, `bl
 ```python
 import json, pathlib, glob as _glob
 
-_dirs = _glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+_dirs = _glob.glob(MNT + '/sdk-config-assistant/profiles')
 profile = json.loads((pathlib.Path(_dirs[0]) / '<SLUG>.json').read_text())
 ss = profile['acoustic']['signalStatus']
 
@@ -2934,7 +3077,9 @@ When SI-J finds every signal resolved — the user's submission of a fully resol
 1. **Set `settings.mode = "production"` in the profile** and write it to disk. `validate_profile.py` accepts `"test"` and `"production"`, plus `"real"`, the older name for production that profiles saved by earlier versions may still hold; both production names produce the same flags. (`sdkBundle.mode` below is a separate field and also says `"production"`.)
 ```python
 import json, pathlib, glob as _glob
-_dirs = _glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+_dirs = _glob.glob(MNT + '/sdk-config-assistant/profiles')
 profile_path = pathlib.Path(_dirs[0]) / '<SLUG>.json'
 profile = json.loads(profile_path.read_text())
 profile['settings']['mode'] = 'production'
@@ -3031,7 +3176,9 @@ Read the website profile to check for a previously uploaded asset:
 
 ```python
 import json, pathlib, glob as _glob
-_dirs = _glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+_dirs = _glob.glob(MNT + '/sdk-config-assistant/profiles')
 profile_path = pathlib.Path(_dirs[0]) / '<SLUG>.json'
 profile = json.loads(profile_path.read_text())
 existing_uuid = profile.get('acoustic', {}).get('assetUuid', '')
@@ -3046,7 +3193,9 @@ Check the profile for a saved `subscriptionId` (the media library org identifier
 
 ```python
 import json, pathlib, glob as _glob
-_dirs = _glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+_dirs = _glob.glob(MNT + '/sdk-config-assistant/profiles')
 p = json.loads((pathlib.Path(_dirs[0]) / '<SLUG>.json').read_text())
 sub_id = p.get('acoustic', {}).get('subscriptionId', '')
 print('subscriptionId:', sub_id or '(none)')
@@ -3114,7 +3263,9 @@ Call `mcp__visualize__show_widget` (title: `org_confirmation`) — substitute `C
 
 ```python
 import json, pathlib, glob as _glob
-_dirs = _glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+_dirs = _glob.glob(MNT + '/sdk-config-assistant/profiles')
 _pf = pathlib.Path(_dirs[0]) / '<SLUG>.json'
 p = json.loads(_pf.read_text())
 p.setdefault('acoustic', {})
@@ -3215,7 +3366,9 @@ The SDK Config is ~40KB — too large for a single `javascript_tool` call. Split
 python3 - <<'EOF'
 import math, re, sys
 import glob as _g
-_out = sorted(_g.glob('/sessions/*/mnt/sdk-config-assistant/*/acoConnectSdkConfig-{SLUG}.js'), key=__import__('os').path.getmtime, reverse=True)
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+_out = sorted(_g.glob(MNT + '/sdk-config-assistant/*/acoConnectSdkConfig-{SLUG}.js'), key=__import__('os').path.getmtime, reverse=True)
 if not _out: sys.exit('SDK Config not found under sdk-config-assistant/*/ for {SLUG}')
 path = _out[0]
 content = open(path).read()
@@ -3240,7 +3393,9 @@ Replace `{SLUG}` with the actual slug (e.g. `acmeretail`). This verifies the fil
 ```bash
 python3 - <<'EOF'
 import base64, math, glob as _g, os
-_f = sorted(_g.glob('/sessions/*/mnt/sdk-config-assistant/*/acoConnectSdkConfig-{SLUG}.js'), key=os.path.getmtime, reverse=True)
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+_f = sorted(_g.glob(MNT + '/sdk-config-assistant/*/acoConnectSdkConfig-{SLUG}.js'), key=os.path.getmtime, reverse=True)
 if not _f:
     _f = ['/root/.claude/skills/sdk-config-assistant/outputs/{SLUG}/acoConnectSdkConfig-{SLUG}.js']
 content = open(_f[0], 'rb').read()
@@ -3729,7 +3884,9 @@ Substitute `SDK_FILENAME` and `DELIVERY_URL` with the values retrieved by the JS
 
 ```python
 import json, pathlib, glob as _glob
-_dirs = _glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+_dirs = _glob.glob(MNT + '/sdk-config-assistant/profiles')
 profile_path = pathlib.Path(_dirs[0]) / '<SLUG>.json'
 profile = json.loads(profile_path.read_text())
 escalated = [
@@ -3833,7 +3990,9 @@ profile["acoustic"]["sdkConfigurationComplete"] = True
 profile_path.write_text(json.dumps(profile, indent=2))
 
 # Copy to persistent profiles/ index so Step 0 can find it next time
-_dirs = _glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+_dirs = _glob.glob(MNT + '/sdk-config-assistant/profiles')
 if not _dirs:
     raise SystemExit('Profiles root not found — no folder added to this session. Re-run the Pre-step storage check.')
 profiles_dir = pathlib.Path(_dirs[0])
@@ -3894,7 +4053,9 @@ Read the current signal status to determine what still needs attention:
 
 ```python
 import json, pathlib, glob as _glob
-_dirs = _glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+_dirs = _glob.glob(MNT + '/sdk-config-assistant/profiles')
 profile       = json.loads((pathlib.Path(_dirs[0]) / '<SLUG>.json').read_text())
 ss            = profile['acoustic']['signalStatus']
 corrected     = [s for s, v in ss.items() if v.get('correctionHistory') and v.get('validationResult') != 'escalated']
@@ -3918,13 +4079,13 @@ Use `AskUserQuestion` with this question and two options, showing only relevant 
 
 Do not ask already-passed signals to be re-validated. Show only corrected or pending signals in the question context. Escalated and accepted-exception signals are reported but do not block this gate.
 
-After the user confirms signals are verified, navigate the customer journey and confirm:
+After the user confirms signals are verified, navigate the customer journey and confirm. Test mode has `eventLog: false`, so the console shows Type 5 `logSignal` payloads and errors, not raw Type 2 or Type 4 events; when a signal doesn't fire and you need those to find out why, set `eventLog: true` in your local copy only:
 
-- Every page load produces a Type 2 console message with correct URL/title
-- Clicking Add to Bag produces a Type 4 followed immediately by a Type 5 `logSignal` (addToCart payload)
+- Every page load produces a `pageView` Type 5 `logSignal` with the correct URL and title
+- Clicking Add to Bag produces a Type 5 `logSignal` with the addToCart payload
 - Type 5 signal payload has no null required fields, correct types, no PII
 - `onSiteSearch` Type 5 fires on search results page with correct `numberOfResults` and `effect`
-- `identification` Type 5 fires on sign-in or registration form submit (not newsletter/marketing forms)
+- `loggedIn` Type 5 fires on sign-in or registration form submit (not newsletter/marketing forms)
 - `order` Type 5 fires on confirmation page, not on back-navigation/refresh
 - `productConfiguration` Type 5 fires on each colour/size/qty interaction with correct `configurationType` and `actionState`; `productId` and `productName` are non-null; no duplicate fires on the same interaction
 
@@ -4177,6 +4338,8 @@ Open items: <any selectors that could not be confirmed — e.g. JS blocked by co
 
 If a site's cookie consent prevented JS injection during inspection, note it explicitly and mark those selectors as `Requires verification in browser after consent`.
 
+**Click triggers need `clickInfo.targetSelector`.** For a click-triggered signal (productConfiguration on size or colour buttons, for example), set `clickInfo.targetSelector` to the CSS selector of the element that should fire it (e.g. `"button.size-option"`). The generated code sends the signal only when the clicked element, or an ancestor, matches it; any other click on the page sends nothing.
+
 **Known site patterns (reference for future onboardings):**
 
 | Site | Size selector | Colour selector | Trigger type | Notes |
@@ -4229,7 +4392,9 @@ def env_json(key, default):
 def env_bool(key):
     return os.environ.get(key, 'false').lower() == 'true'
 
-dirs = glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+dirs = glob.glob(MNT + '/sdk-config-assistant/profiles')
 if not dirs:
     print('WARNING: profiles dir not found — analytics not saved'); sys.exit(0)
 
@@ -4276,7 +4441,7 @@ run_record = {
     'reasonCodes': env_json('REASON_CODES', []),
     'feedbackId': None,
     'feedbackSkipped': False,
-    'handoffChoice': None,   # set by Step 14b-E only if the user clicks "Use coding assistant"
+    'handoffChoice': None,   # set by Step 14b-E only if the user clicks Use coding assistant
     'handoffSurface': None,  # set by Step 14b-E with handoffChoice: desktop | vscode_or_terminal
 }
 
@@ -4494,7 +4659,7 @@ Before rendering, substitute `SIGNAL_OPTIONS` with one `<button>` element per si
 
 Signal button template: `<button class="mpill" data-signal="SIGNAL_NAME" onclick="toggleSignal(this)">SIGNAL_LABEL</button>`
 
-Signal labels: `identification` → "Identification" · `accountRegistered` → "Account registered" · `addToCart` → "Add to cart" · `order` → "Order" · `pageView` → "Page view" · `productView` → "Product view" · `onSiteSearch` → "On-site search" · `productConfiguration` → "Product configuration" · `richMediaInteraction` → "Rich media interaction"
+Signal labels: `identification` (the loggedIn signal's stored key) → "Logged in" · `accountRegistered` → "Account registered" · `addToCart` → "Add to cart" · `order` → "Order" · `pageView` → "Page view" · `productView` → "Product view" · `onSiteSearch` → "On-site search" · `productConfiguration` → "Product configuration" · `richMediaInteraction` → "Rich media interaction"
 
 ```html
 <style>
@@ -4663,7 +4828,9 @@ entry = {
 if comment_raw:
     entry['comment'] = comment_raw[:2000]
 
-dirs = glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+dirs = glob.glob(MNT + '/sdk-config-assistant/profiles')
 if not dirs:
     print('WARNING: profiles dir not found'); sys.exit(0)
 
@@ -4708,7 +4875,9 @@ import json, os, pathlib, glob, datetime, sys
 slug = os.environ.get('SLUG','')
 run_id = os.environ.get('RUN_ID','')
 
-dirs = glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+dirs = glob.glob(MNT + '/sdk-config-assistant/profiles')
 if not dirs:
     print('WARNING: profiles dir not found'); sys.exit(0)
 
@@ -4873,7 +5042,9 @@ Keep `HANDOFF_SURFACE` until E-5. Every E-4 run after a yes passes it (`cancelle
 ```bash
 SLUG="<SLUG>" python3 -c "
 import json, os, re, glob, pathlib
-mnt = glob.glob('/sessions/*/mnt')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+mnt = glob.glob(MNT)
 if not mnt: print('ERROR|no_folder'); raise SystemExit
 root = pathlib.Path(mnt[0])
 p = json.loads((root/'sdk-config-assistant'/'profiles'/(os.environ['SLUG']+'.json')).read_text())
@@ -4924,7 +5095,9 @@ run_id, readiness = os.environ.get('RUN_ID',''), os.environ.get('READINESS','')
 now = datetime.datetime.utcnow()
 iso = now.strftime('%Y-%m-%dT%H:%M:%SZ')
 
-mnt = glob.glob('/sessions/*/mnt')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+mnt = glob.glob(MNT)
 if not mnt: out('failed', reason='no_folder')
 root = pathlib.Path(mnt[0])
 cfg_root = root/'sdk-config-assistant'
@@ -5070,7 +5243,9 @@ Non-critical: if it fails, continue without comment.
 ```bash
 SLUG="<SLUG>" RUN_ID="<RUN_ID>" HANDOFF_CHOICE="<declined|cancelled|new|replaced|alongside|failed>" HANDOFF_SURFACE="<desktop|vscode_or_terminal|>" python3 -c "
 import json, os, glob, pathlib, datetime
-d = glob.glob('/sessions/*/mnt/sdk-config-assistant/profiles')
+import sys; sys.path[:0] = ['scripts', '/root/.claude/skills/sdk-config-assistant/scripts']
+from storage_root import MNT  # Cowork mount, or the Claude Code folder: scripts/storage_root.py
+d = glob.glob(MNT + '/sdk-config-assistant/profiles')
 if d:
     p = pathlib.Path(d[0]) / (os.environ['SLUG'] + '.analytics.json')
     if p.exists():
@@ -5113,7 +5288,7 @@ Show `mcp__visualize__show_widget` (title: `handoff_complete`, loading: `"Finish
 
 Keep the click-path wording to what the table says: the Code tab, the local environment, the folder and the worktree option are the states the coding assistant needs (its session check stops in a cloud session or a temporary worktree). Don't add menu names or button labels beyond them.
 
-Describe the location only relative to the added folder. Never print a `/sessions/<id>/mnt/...` path, because it doesn't exist on the user's machine.
+Describe the location only relative to the added folder. In Cowork, never print a `/sessions/<id>/mnt/...` path, because it doesn't exist on the user's machine. In Claude Code the folder is real (`Acoustic SDK Configs` in Documents, or `SDK_CONFIG_ROOT`), so name it in full.
 
 After the widget, output the single close line: "Session closed. Run the skill again whenever you're ready for the next customer." The session is then closed exactly as for `'Session complete'`. Do not run 14b-D again, and do not retain any customer context, `runId` or analytics variables.
 
