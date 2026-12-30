@@ -1,6 +1,17 @@
 ---
 name: sdk-config-coding
-description: Claude Code only, not Cowork. Use only when the project already has sdk-config-coding/<hostname>/ for the site named (e.g. "work on localhost" with sdk-config-coding/localhost/): hand-edit, debug and test the JavaScript enhance functions and triggers in its sdk-config.js, live in Chrome via network mocks and the Chrome DevTools MCP; continue an SDK Config handed off from SDK-config-assistant (a handoff/ folder or escalated signals); or prepare it for production (fakeSignals, readiness). Also sets up or repairs its own browser tooling (Chrome profile, DevTools MCP, Tampermonkey) when asked or when its setup check needs it. Not for a site with no such folder yet, even when asked to work on it, nor for generating, auditing, mapping or updating a signal configuration or initLogSignal(), onboarding a customer, mapping JSON, implementation or test plans, or installing Tampermonkey to test an SDK-config-assistant output. Those belong to SDK-config-assistant, even when initLogSignal or signal names are mentioned.
+description: >-
+  Claude Code only, not Cowork. Use only when the project already has sdk-config-coding/{hostname}/
+  for the site named (e.g. "work on localhost" with sdk-config-coding/localhost/): hand-edit, debug
+  and test the JavaScript enhance functions and triggers in its sdk-config.js, live in Chrome via
+  network mocks and the Chrome DevTools MCP; continue an SDK Config handed off from
+  SDK-config-assistant (a handoff/ folder or escalated signals); or prepare it for production
+  (fakeSignals, readiness). Also sets up or repairs its browser tooling (Chrome profile, DevTools
+  MCP, Tampermonkey) when asked or its setup check needs it. Not for a site with no such folder yet,
+  even when asked to work on it, nor for generating, auditing, mapping or updating a signal
+  configuration or initLogSignal(), onboarding a customer, mapping JSON, implementation or test
+  plans, or installing Tampermonkey to test an SDK-config-assistant output. Those belong to
+  SDK-config-assistant, even if initLogSignal or signal names are mentioned.
 argument-hint: "[setup]"
 ---
 
