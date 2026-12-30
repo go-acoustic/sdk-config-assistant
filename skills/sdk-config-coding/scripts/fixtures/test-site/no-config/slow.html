@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Test site: no-config slow</title>
+</head>
+<body>
+  <h1>no-config / slow</h1>
+  <p>A parser-blocking script at the end of the body delays DOMContentLoaded by 1.5 s, and a slow image delays the load event to about 3 s, to see which one the SDK waits for before it initialises.</p>
+  <img alt="" width="1" height="1" src="/slow.js?ms=3000">
+  <p><a id="next" href="a.html">Go to a.html</a></p>
+  <script src="/slow.js?ms=1500"></script>
+</body>
+</html>
