@@ -60,7 +60,7 @@ If you have a staging domain, note it too — the skill uses it to safely trigge
 
 ## What it actually does, step by step
 
-1. Collects customer name, production domain, and subscription tier (Pro / Premium / Ultimate). The tier is recorded on the profile but does not change how the skill runs.
+1. Collects customer name, production domain, and subscription tier (Essentials / Advanced / Session Replay, formerly Pro / Premium / Ultimate). The tier is recorded on the profile but does not change how the skill runs.
 2. Explores the site (page structure, dataLayer, category classification).
 3. Generates code for every signal the site supports. A signal is skipped only when the site has no matching functionality — no search box, no cart, no product pages, no media — and the reason is recorded in the profile.
 4. Has you inject the SDK Config via Tampermonkey (or DevTools Override) and validate each signal fires with correct data.
@@ -117,7 +117,7 @@ To restore inline widgets and avoid the per-signal one-at-a-time mode: quit and 
 
 ## Signal scope
 
-All signals are available on every subscription tier — Pro, Premium, and Ultimate get the same set:
+All signals are available on every subscription tier — Essentials (Pro), Advanced (Premium), and Session Replay (Ultimate) get the same set:
 
 | Signal | Every tier |
 |---|:---:|

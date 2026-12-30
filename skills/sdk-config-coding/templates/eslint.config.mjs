@@ -1,23 +1,16 @@
 import globals from "globals";
-import path from "path";
-import { fileURLToPath } from "url";
-import js from "@eslint/js";
-import { FlatCompat } from "@eslint/eslintrc";
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const compat = new FlatCompat({
-    baseDirectory: __dirname,
-    recommendedConfig: js.configs.recommended,
-    allConfig: js.configs.all
-});
+import airbnbBase from "./eslint-airbnb-base.mjs";
+import stylistic from "@stylistic/eslint-plugin";
 
 export default [
-    // Requires "eslint-config-airbnb" package to be loaded in compatibility mode
-    ...compat.extends("airbnb-base"),
-    // Do not lint this file as it uses ES6 modules and technically import isn't
+    // Formatting rules come from ESLint Stylistic (moved out of ESLint core)
+    { plugins: { "@stylistic": stylistic } },
+    // Frozen airbnb-base rule set (eslint-config-airbnb-base 15.0.0 without its import/* rules),
+    // copied beside this file because airbnb-base and eslint-plugin-import don't support ESLint 10
+    ...airbnbBase,
+    // Do not lint the config files as they use ES6 modules and technically import isn't
     // allowed, although it works fine, so long as the file extension is .mjs
-    { ignores: ["eslint.config.mjs"] },
+    { ignores: ["eslint.config.mjs", "eslint-airbnb-base.mjs"] },
     // Do not lint the Releases folder
     { ignores: ["node_modules", "assets", ".claude"] },
     {
@@ -71,40 +64,40 @@ export default [
             }],
             // Ignore unused vars in common cases
             "no-unused-vars": ["error", { "argsIgnorePattern": "^signal$|^help$|^event$", "varsIgnorePattern": "^configureSDK$|^targetSDK$|^initLogSignal$" }],
-            quotes: ["error", "double", { avoidEscape: true }], // Prefer double quotes
-            indent: ["error", 4], // Indent 4 spaces
+            "@stylistic/quotes": ["error", "double", { avoidEscape: true }], // Prefer double quotes
+            "@stylistic/indent": ["error", 4, { SwitchCase: 0 }], // Indent 4 spaces
             "one-var": ["error", { var: "consecutive", let: "never", const: "never" }],
-            "brace-style": ["error", "1tbs", { allowSingleLine: true }], // 1tbs curly braces style
+            "@stylistic/brace-style": ["error", "1tbs", { allowSingleLine: true }], // 1tbs curly braces style
             "object-shorthand": ["error", "never"],
             "func-names": ["error", "never"],
             strict: "off",
             "prefer-destructuring": "off",
             "no-console": "off",
             radix: ["error", "as-needed"],
-            "max-len": "off",
-            "comma-dangle": ["error", "only-multiline"],
+            "@stylistic/max-len": "off",
+            "@stylistic/comma-dangle": ["error", "only-multiline"],
             "no-var": "off",
-            "no-multi-spaces": ["error", { ignoreEOLComments: true }],
+            "@stylistic/no-multi-spaces": ["error", { ignoreEOLComments: true, exceptions: { Property: true }, includeTabs: false }],
             "prefer-rest-params": "off",
             "no-plusplus": ["error", { allowForLoopAfterthoughts: true }],
             "no-continue": "off",
             "prefer-template": "off",
             "prefer-arrow-callback": "off",
-            "wrap-iife": ["error", "outside"],
+            "@stylistic/wrap-iife": ["error", "outside"],
             "prefer-object-spread": "off",
-            "linebreak-style": "off",
+            "@stylistic/linebreak-style": "off",
             "no-multi-assign": ["error", { ignoreNonDeclaration: true }],
-            "padded-blocks": ["error", "never"],
+            "@stylistic/padded-blocks": ["error", "never"],
             "prefer-spread": "off",
             "no-cond-assign": ["error", "except-parens"],
             camelcase: ["error", { allow: ["TLT_custom"] }],
             // "consistent-return": "off"
-            // "object-property-newline": ["error", { allowAllPropertiesOnSameLine: false }],
-            // "object-curly-newline": ["error", { multiline: true, minProperties: 3, consistent: true }],
-            "object-curly-newline": "off",
-            "object-property-newline": ["error", { "allowAllPropertiesOnSameLine": true }],
-            "array-bracket-newline": ["error", { "minItems": 2 }],
-            "array-element-newline": ["error", { "minItems": 2 }],
+            // "@stylistic/object-property-newline": ["error", { allowAllPropertiesOnSameLine: false }],
+            // "@stylistic/object-curly-newline": ["error", { multiline: true, minProperties: 3, consistent: true }],
+            "@stylistic/object-curly-newline": "off",
+            "@stylistic/object-property-newline": ["error", { "allowAllPropertiesOnSameLine": true }],
+            "@stylistic/array-bracket-newline": ["error", { "minItems": 2 }],
+            "@stylistic/array-element-newline": ["error", { "minItems": 2 }],
             "no-restricted-syntax": ["off", "ForOfStatement"]
         },
     }
