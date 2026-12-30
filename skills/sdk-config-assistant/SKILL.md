@@ -153,8 +153,9 @@ This skill executes two kinds of mechanical work: (1) navigating live pages and 
 - If the correct extraction logic for a field is genuinely unknown after following the schema, leave the field as `null` and flag it as a blocker — do not guess.
 
 **Scope discipline**
-- **All signals are available on every subscription tier (Pro, Premium, Ultimate).** Scope is driven by the site, not the tier: configure every signal the site actually supports, and skip a signal only when the site has no matching functionality (no search box → no `onSiteSearch`). Do not ask about, inspect pages for, or generate code for signals the site cannot produce.
+- **All signals are available on every subscription tier (Essentials (Pro), Advanced (Premium), Session Replay (Ultimate)).** Scope is driven by the site, not the tier: configure every signal the site actually supports, and skip a signal only when the site has no matching functionality (no search box → no `onSiteSearch`). Do not ask about, inspect pages for, or generate code for signals the site cannot produce.
 - Do not offer suggestions about features, upgrades, or adjacent capabilities outside the current onboarding scope.
+- Connect editions were renamed on 2 Dec 2026: Pro is Essentials, Premium is Advanced, Ultimate is Session Replay. Planhat, PAF and Salesforce still store the old names. The profile's `tier` and the analytics `subscriptionTier` keep the old names too (`Pro`, `Premium`, `Ultimate`): the generator matches `Pro`.
 
 **Narrative discipline**
 - Do not narrate what you are about to do before a tool call (e.g. "Mode = new. Reading reference files then showing the Step 1 intake form." is forbidden).
@@ -784,17 +785,17 @@ Title: `intake_step1a`. Single loading message: `"Loading intake form…"`.
       <button type="button" class="pill" data-value="Pro" onclick="sp(this)">
         <span class="chk" aria-hidden="true">✓</span>
         <i class="ti ti-bolt" style="font-size:18px"></i>
-        <span><span style="font-size:12px;font-weight:600">Pro</span></span>
+        <span><span style="font-size:12px;font-weight:600">Essentials (Pro)</span></span>
       </button>
       <button type="button" class="pill" data-value="Premium" onclick="sp(this)">
         <span class="chk" aria-hidden="true">✓</span>
         <i class="ti ti-star" style="font-size:18px"></i>
-        <span><span style="font-size:12px;font-weight:600">Premium</span></span>
+        <span><span style="font-size:12px;font-weight:600">Advanced (Premium)</span></span>
       </button>
       <button type="button" class="pill" data-value="Ultimate" onclick="sp(this)">
         <span class="chk" aria-hidden="true">✓</span>
         <i class="ti ti-crown" style="font-size:18px"></i>
-        <span><span style="font-size:12px;font-weight:600">Ultimate</span></span>
+        <span><span style="font-size:12px;font-weight:600">Session Replay (Ultimate)</span></span>
       </button>
     </div>
     <input type="hidden" id="f-tier" value=""/>
@@ -1190,7 +1191,7 @@ Then silently:
 
 #### Signal scope
 
-**Every signal below is available on every subscription tier — Pro, Premium, and Ultimate.** There is no tier gating on signals. Use this list as the canonical signal set and its order.
+**Every signal below is available on every subscription tier — Essentials (Pro), Advanced (Premium), and Session Replay (Ultimate).** There is no tier gating on signals. Use this list as the canonical signal set and its order.
 
 | # | Signal | Captures |
 |---:|---|---|
@@ -1278,7 +1279,7 @@ Render this HTML, substituting `CUSTOMER_NAME` and `TIER` with the actual values
 
   <div style="margin-top:12px;padding:10px 14px;background:var(--color-background-secondary);border-radius:var(--border-radius-md);font-size:12px;color:var(--color-text-secondary)">
     <i class="ti ti-info-circle" aria-hidden="true"></i>
-    All signals are available on Pro, Premium, and Ultimate. Any signal shown as not applicable has no matching functionality on this site — it is skipped during inspection and excluded from the generated SDK Config. Run a diff pass if the site adds it later.
+    All signals are available on Essentials (Pro), Advanced (Premium), and Session Replay (Ultimate). Any signal shown as not applicable has no matching functionality on this site — it is skipped during inspection and excluded from the generated SDK Config. Run a diff pass if the site adds it later.
   </div>
 </div>
 ```
@@ -1288,7 +1289,7 @@ Render this HTML, substituting `CUSTOMER_NAME` and `TIER` with the actual values
 - List all nine signals in the "Will be configured" column, in canonical order, for every tier.
 - For `richMediaInteraction`, use a ⚠️ warning row instead of a ✅ check, with the subtitle "Skeleton only — requires site-specific manual enhance".
 - Move a signal to "Not applicable to this site" only when the site demonstrably lacks that functionality (no cart, no search, no product pages, no media), and give the reason as the row subtitle. Omit that column entirely when every signal applies.
-- Never omit a signal because of the tier — Pro, Premium, and Ultimate all get the full set.
+- Never omit a signal because of the tier — Essentials (Pro), Advanced (Premium), and Session Replay (Ultimate) all get the full set.
 
 Use "Audience email — sign-in form" as the subtitle for `identification` and "Audience email — registration form" for `accountRegistered`.
 
@@ -1337,7 +1338,7 @@ Navigate to page
 | Order confirmation | `/order-confirmation` | **Staging only:** read full dataLayer for order signal fields | Site has a checkout |
 | Rich media | Any page with video/podcast/download | Media play / download click | Site has video, podcast, or downloadable media |
 
-> Page coverage is not tier-gated — Pro, Premium, and Ultimate customers all get the full sweep. Skip a row only when the site has no such page, and record the omission in `inspection.findings[]`.
+> Page coverage is not tier-gated — Essentials (Pro), Advanced (Premium), and Session Replay (Ultimate) customers all get the full sweep. Skip a row only when the site has no such page, and record the omission in `inspection.findings[]`.
 
 ---
 
@@ -1719,7 +1720,7 @@ Options:
 
 Before running the generator, confirm the website profile `signals` block contains **only signals the site actually supports**. Remove entries for signals with no matching site functionality entirely rather than leaving them empty or commented out — this prevents the generator emitting dead code.
 
-There is no tier-based removal: every signal is available on Pro, Premium, and Ultimate, so a signal is dropped only on site evidence (no cart, no search, no product pages, no media), and the reason belongs in `inspection.findings[]`.
+There is no tier-based removal: every signal is available on Essentials (Pro), Advanced (Premium), and Session Replay (Ultimate), so a signal is dropped only on site evidence (no cart, no search, no product pages, no media), and the reason belongs in `inspection.findings[]`.
 
 **Step A — Confirm signal mode**
 
@@ -2916,7 +2917,7 @@ print('passed:', passed)
 
 | Tier | Condition | Action |
 |---|---|---|
-| Pro / Premium / Ultimate | All resolved | Proceed to Step 11 → Step 12 → Step 13 → Step 10-pre (deployment choice). Identical on every tier. |
+| Essentials (Pro) / Advanced (Premium) / Session Replay (Ultimate) | All resolved | Proceed to Step 11 → Step 12 → Step 13 → Step 10-pre (deployment choice). Identical on every tier. |
 
 > ⚠️ **GUARDRAIL — production path after a fully resolved matrix (every tier):**
 > - **DO NOT** skip Steps 11, 12, or 13. Post-generation edits, JS review, and browser verification must complete before Step 10-pre runs. Step 10 (media library upload) only runs if Step 10-pre Option 2 is selected.
@@ -3933,7 +3934,7 @@ Read [references/sdk-console-messages.md](references/sdk-console-messages.md) fo
 
 ### Step 10-pre — Deployment choice
 
-> ⛔ **GUARDRAIL — every tier, after Steps 11, 12, and 13.** This step runs for Pro, Premium, and Ultimate alike once Steps 11, 12, and 13 are all confirmed complete. There is no tier that skips it, and no tier that goes straight to upload.
+> ⛔ **GUARDRAIL — every tier, after Steps 11, 12, and 13.** This step runs for Essentials (Pro), Advanced (Premium), and Session Replay (Ultimate) alike once Steps 11, 12, and 13 are all confirmed complete. There is no tier that skips it, and no tier that goes straight to upload.
 
 Show the deployment choice widget using `mcp__visualize__show_widget` (title: `deployment_choice`, loading: `"Loading deployment options…"`). Option 1 is pre-selected by default — the Continue button starts active.
 
@@ -4123,7 +4124,7 @@ When `sendPrompt` fires `'Deployment other: acoustic_cms'`: proceed to **Step 10
 - Signal count: `configured / in-scope` where configured = signals with `passed` status only. Signals with status `escalated`, `blocked`, `pending`, or `not_tested` must NOT be counted as configured.
 - Use `Needs validation`, `Blocked`, `Not tested`, or `Escalated` as the status label for non-passing signals.
 
-> **Signal counts:** up to 9 signals on every tier — Pro, Premium, and Ultimate are identical in scope. The in-scope count depends only on what the site supports. Substitute `N of N` with the actual counts, e.g. `9 of 9 — Ultimate tier`.
+> **Signal counts:** up to 9 signals on every tier — Essentials (Pro), Advanced (Premium), and Session Replay (Ultimate) are identical in scope. The in-scope count depends only on what the site supports. Substitute `N of N` with the actual counts, e.g. `9 of 9 — Session Replay (Ultimate) tier`.
 
 Follow [references/output-contract.md](references/output-contract.md). State:
 
@@ -4135,7 +4136,7 @@ Follow [references/output-contract.md](references/output-contract.md). State:
 - Remaining confirmations before production
 - Readiness label: `Not ready` / `Ready for staging` / `Ready for production review` / `Production ready`
 
-Do not claim production readiness while required mappings, consent, or real-mode tests remain unresolved. If the customer is on Pro and later upgrades, note the additional signals that would be activated and offer to run a `diff` pass.
+Do not claim production readiness while required mappings, consent, or real-mode tests remain unresolved. If the customer is on Essentials (Pro) and later upgrades, note the additional signals that would be activated and offer to run a `diff` pass.
 
 ### Custom code disclosure (required when any custom code was added)
 
